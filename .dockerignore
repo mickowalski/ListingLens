@@ -1,0 +1,9 @@
+.git/
+.idea/
+.venv/
+.env
+.env.*
+data/
+tests/
+__pycache__/
+*.py[cod]

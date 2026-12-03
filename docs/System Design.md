@@ -1,5 +1,7 @@
 # System Design Document
 
+The current stage initializes a PostgreSQL catalogue from the bundled sales CSVs and opens a CLI with a welcome message and import status. The conversational search workflow described below is planned for the MVP.
+
 ## Problem and current process
 
 Apartment buyers compare listings repeatedly while refining their budget and priorities. They currently filter portals and compare promising options manually. Reconciling trade-offs and remembering why an apartment was included takes time, although the time cost has not been measured.
@@ -9,13 +11,13 @@ Rules can filter prices and calculate differences. An LLM can interpret preferen
 ## Inputs and outputs
 
 - **Buyer request:** free text entered in a conversational command-line interface, one message at a time. Follow-up messages can change saved criteria.
-- **Prototype catalogue:** 11 monthly sales CSV files from the Kaggle Apartment Prices in Poland dataset, August 2023 to June 2024, about 196,000 observations across all cities. Import is a local batch operation. The MVP searches Warsaw.
+- **Prototype catalogue:** 11 monthly sales CSV files from the Kaggle Apartment Prices in Poland dataset, August 2023 to June 2024, containing 195,568 observations across 15 cities. Import is a local batch operation. The first search demo focuses on Warsaw.
 - **Criteria:** structured JSON containing the observation month, location, hard requirements and preferences. Correctness means it reflects the buyer's confirmed intent and contains valid values.
 - **Shortlist and scenario comparison:** a buyer-facing table and explanation with listing IDs, source month, prices, matching features and missing information. Correctness means every displayed value matches the catalogue, all hard filters are applied, and explanations are supported by tool results. The buyer can verify the criteria and results.
 
 ## Data flow
 
-1. Import CSV files into a local catalogue, preserving listing IDs, observation month and missing values.
+1. Start PostgreSQL with Docker Compose and create the configured database on a fresh volume. The application imports the sales CSVs into the local catalogue in one transaction, preserving listing IDs, observation month and missing values. A completed catalogue is reused on subsequent starts.
 2. The buyer submits a request. The preferences agent proposes structured criteria and asks for clarification where needed.
 3. The buyer confirms the criteria. The application stores them for the session.
 4. The analysis agent calls search and comparison tools. The application validates arguments and runs deterministic queries and calculations.
@@ -40,10 +42,10 @@ The catalogue is prepared before a search:
 ```mermaid
 flowchart LR
     CSV[Kaggle CSV files] -->|batch import| I[Importer]
-    I -->|listing observations| DB[(SQLite catalogue)]
+    I -->|listing observations| DB[(PostgreSQL catalogue)]
 ```
 
-During a search, the orchestrator coordinates the agents and retains session state:
+During a planned search, the orchestrator coordinates the agents and retains session state:
 
 ```mermaid
 sequenceDiagram
@@ -53,7 +55,7 @@ sequenceDiagram
     participant P as Preferences agent
     participant A as Analysis agent
     participant T as Search and comparison tools
-    participant DB as SQLite catalogue
+    participant DB as PostgreSQL catalogue
     participant R as Reporting agent
     participant V as Result validator
 
@@ -79,7 +81,7 @@ sequenceDiagram
     CLI-->>Buyer: Shortlist and explanation
 ```
 
-Langfuse captures agent and tool traces for evaluation runs throughout the flow.
+Langfuse is planned to capture agent and tool traces for evaluation runs throughout the flow.
 
 The preferences agent interprets the buyer's needs, distinguishes requirements from preferences and asks clarifying questions. The analysis agent selects tools and passes results to the reporting agent, which explains the shortlist and trade-offs. An orchestrator coordinates these agents and session state. The importer, database, search tools and validation rules are deterministic. Agent decisions and generated explanations are non-deterministic. The CLI collects confirmation and presents results. Monitoring records execution for evaluation.
 
@@ -87,13 +89,13 @@ The preferences agent interprets the buyer's needs, distinguishes requirements f
 
 Use existing language models through an API for the preferences, analysis and reporting agents, with tool calling for the analysis agent. The exact models are undecided and may be shared across roles. Start evaluation with a strong model, then compare a smaller or cheaper model on the same test conversations. No live model run for this proposed workflow has been validated yet. Search and arithmetic remain application tools.
 
-The developer selects the provider and model where the application creates its Pydantic AI model. The CLI uses that model, and the experiment runner can supply another model through the same interface. Keep provider setup in one place so the developer can switch between OpenAI and local Ollama without changing agent logic, prompts, output schemas or tools. Choose the evaluation judge independently of the agent model.
+The planned Pydantic AI integration will select the provider and model in one place. The CLI and experiment runner can then use the same interface. Keep provider setup in one place so the developer can switch between OpenAI and local Ollama without changing agent logic, prompts, output schemas or tools. Choose the evaluation judge independently of the agent model.
 
 Test [Meta Llama 3.1 8B](https://ollama.com/library/llama3.1) as a local candidate for the agent roles using [Ollama through Pydantic AI](https://pydantic.dev/docs/ai/models/ollama/). Compare it with the baseline model on the same Polish-language buyer conversations in Langfuse. Measure how accurately each model interprets buyer criteria, selects and calls tools, and supports conclusions with tool results. Use the same separate judge model and scoring prompt for both experiment runs.
 
 ## The stack
 
-ListingLens is designed to use Python for its conversational CLI and PostgreSQL for its historical catalogue. The OpenAI client requests structured criteria and tool calls, with session state and buyer confirmation handled in Python. Consider [LlamaIndex](https://developers.llamaindex.ai/python/framework/) if a later version needs to retrieve information from listing descriptions, PDFs or other documents.
+ListingLens uses Python for its CLI and PostgreSQL for its historical catalogue. The initial import uses Python's CSV reader and Psycopg. Pydantic AI is planned to request structured criteria and tool calls, with session state and buyer confirmation handled in Python. Consider [LlamaIndex](https://developers.llamaindex.ai/python/framework/) if a later version needs to retrieve information from listing descriptions, PDFs or other documents.
 
 ## Human-in-the-loop
 
@@ -107,7 +109,7 @@ Use [LLM-as-a-Judge in Langfuse](https://langfuse.com/docs/evaluation/evaluation
 
 ## Cost estimation
 
-A run comprises calls to the preferences, analysis and reporting agents, any clarification, tool calls and a final explanation. Local SQLite queries and import have no per-query service fee. Model cost is the sum across agent calls of input tokens multiplied by the model's input rate and output tokens multiplied by its output rate. For an illustrative run totalling 10,000 input and 2,000 output tokens at one rate, cost is `0.01 × input price per million + 0.002 × output price per million`. Model prices, token counts and tracing costs remain to be measured. CSV import is a one-time local processing cost per dataset version.
+A run comprises calls to the preferences, analysis and reporting agents, any clarification, tool calls and a final explanation. Local PostgreSQL queries and import have no per-query service fee. Model cost is the sum across agent calls of input tokens multiplied by the model's input rate and output tokens multiplied by its output rate. For an illustrative run totalling 10,000 input and 2,000 output tokens at one rate, cost is `0.01 × input price per million + 0.002 × output price per million`. Model prices, token counts and tracing costs remain to be measured. CSV import is a one-time local processing cost per initialized catalogue.
 
 ## Privacy and compliance
 
@@ -115,7 +117,7 @@ The prototype uses property listings and buyer-provided preferences. Buyers coul
 
 ## Infrastructure
 
-Run the catalogue and application locally for the MVP. A hosted model API requires network access and credentials. Deployment, persistence, access control and hosting location remain open for a later version.
+Run the catalogue and application locally with Docker Compose. PostgreSQL uses a named volume so the initialized catalogue persists across container restarts. A hosted model API for the planned conversational workflow requires network access and credentials. Deployment, access control and hosting location remain open for a later version.
 
 ## Tradeoffs and limitations
 

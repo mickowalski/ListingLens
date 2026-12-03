@@ -1,0 +1,176 @@
+import csv
+import os
+import tempfile
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
+from pathlib import Path
+
+import psycopg
+from psycopg import sql
+
+from listinglens.catalogue import initialize_catalogue
+from listinglens.catalogue.importer import COLUMNS, MONTHS, _convert
+
+
+class ConversionTests(unittest.TestCase):
+    def test_numeric_boolean_and_missing_values(self):
+        self.assertEqual(_convert("rooms", "integer", "2.0"), 2)
+        self.assertIsNone(_convert("floor", "integer", ""))
+        self.assertIs(_convert("hasElevator", "boolean", "no"), False)
+        for name, kind, value in [("rooms", "integer", "2.5"),
+                                  ("price", "integer", "NaN"),
+                                  ("city", "text", ""),
+                                  ("hasBalcony", "boolean", "unknown")]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                _convert(name, kind, value)
+
+    def test_numeric_type_boundaries(self):
+        valid_values = [
+            ("floor", "integer", "-2147483648", -2147483648),
+            ("price", "integer", "9223372036854775807", 9223372036854775807),
+            ("latitude", "decimal", "1e131071", Decimal("1e131071")),
+            ("latitude", "decimal", "1e-16383", Decimal("1e-16383")),
+            ("latitude", "decimal", "0e200000", Decimal(0)),
+        ]
+        for name, kind, value, expected in valid_values:
+            with self.subTest(name=name, value=value):
+                self.assertEqual(_convert(name, kind, value), expected)
+
+        invalid_values = [
+            ("floor", "-2147483649"),
+            ("rooms", "2147483648"),
+            ("price", "9223372036854775808"),
+            ("price", "1e1000000000"),
+        ]
+        for name, value in invalid_values:
+            with self.subTest(name=name, value=value):
+                with self.assertRaisesRegex(ValueError, f"out of range {name}"):
+                    _convert(name, "integer", value)
+
+
+@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL is not set")
+class ImportIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.path = Path(self.directory.name)
+        self.connection = psycopg.connect(os.environ["TEST_DATABASE_URL"])
+        self.schema = "test_listinglens_" + uuid.uuid4().hex
+        with self.connection.cursor() as cursor:
+            cursor.execute(sql.SQL("CREATE SCHEMA {} ").format(sql.Identifier(self.schema)))
+            cursor.execute(sql.SQL("SET search_path TO {} ").format(sql.Identifier(self.schema)))
+        self.connection.commit()
+        row = dict.fromkeys(COLUMNS, "")
+        row.update(id="one", city="warszawa", squareMeters="40.0", rooms="2.0", price="400000", hasElevator="yes")
+        for month in MONTHS:
+            path = self.path / f"apartments_pl_{month:%Y_%m}.csv"
+            with path.open("w", encoding="utf-8", newline="") as output:
+                writer = csv.DictWriter(output, fieldnames=COLUMNS)
+                writer.writeheader()
+                writer.writerow(row)
+        self.row = row
+
+    def tearDown(self):
+        self.connection.rollback()
+        with self.connection.cursor() as cursor:
+            cursor.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(self.schema)))
+        self.connection.commit()
+        self.connection.close()
+        self.directory.cleanup()
+
+    def test_atomic_import_statistics_and_restart_without_files(self):
+        path = self.path / "apartments_pl_2023_08.csv"
+        with path.open("a", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=COLUMNS)
+            writer.writerow(self.row)
+            writer.writerow({**self.row, "id": "invalid", "rooms": "2.5"})
+        result = initialize_catalogue(self.connection, self.path)
+        self.assertEqual((result.imported, result.duplicates, result.rejected), (11, 1, 1))
+        self.assertEqual(result.stats[0]["reasons"], {"invalid rooms": 1})
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT count(*), count(floor), count(*) FILTER (WHERE has_elevator) FROM listing_observations")
+            self.assertEqual(cursor.fetchone(), (11, 0, 11))
+        self.connection.commit()
+        path.unlink()
+        repeated = initialize_catalogue(self.connection, self.path)
+        self.assertTrue(repeated.already_initialized)
+        self.assertEqual(repeated.imported, 11)
+
+    def test_missing_file_rolls_back_schema_and_retry_succeeds(self):
+        path = self.path / "apartments_pl_2024_06.csv"
+        contents = path.read_text(encoding="utf-8")
+        path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            initialize_catalogue(self.connection, self.path)
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('listing_observations')")
+            self.assertIsNone(cursor.fetchone()[0])
+        self.connection.commit()
+        path.write_text(contents, encoding="utf-8")
+        self.assertEqual(initialize_catalogue(self.connection, self.path).imported, 11)
+
+    def test_month_without_valid_observations_rolls_back_and_can_be_retried(self):
+        path = self.path / "apartments_pl_2024_06.csv"
+        contents = path.read_text(encoding="utf-8")
+        for rows in ([], [{**self.row, "rooms": "2.5"}]):
+            with self.subTest(header_only=not rows):
+                with path.open("w", encoding="utf-8", newline="") as output:
+                    writer = csv.DictWriter(output, fieldnames=COLUMNS)
+                    writer.writeheader()
+                    writer.writerows(rows)
+
+                with self.assertRaisesRegex(ValueError, r"No valid observations in .*apartments_pl_2024_06\.csv"):
+                    initialize_catalogue(self.connection, self.path)
+                tables = self.connection.execute(
+                    "SELECT to_regclass('listing_observations'), to_regclass('catalogue_import')"
+                ).fetchone()
+                self.assertEqual(tables, (None, None))
+                self.connection.commit()
+
+        path.write_text(contents, encoding="utf-8")
+        result = initialize_catalogue(self.connection, self.path)
+        self.assertFalse(result.already_initialized)
+        self.assertEqual(result.imported, 11)
+
+    def test_invalid_database_values_are_rejected_before_copy(self):
+        path = self.path / "apartments_pl_2023_08.csv"
+        invalid_rows = [
+            {**self.row, "id": "too-large", "squareMeters": "1e131072"},
+            {**self.row, "id": "too-precise", "centreDistance": "1e-16384"},
+            {**self.row, "id": "invalid-type", "type": "block\x00of flats"},
+            {**self.row, "id": "invalid-city", "city": "war\x00szawa"},
+        ]
+        with path.open("a", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=COLUMNS)
+            writer.writerows(invalid_rows)
+
+        result = initialize_catalogue(self.connection, self.path)
+        self.assertEqual((result.imported, result.duplicates, result.rejected), (11, 0, 4))
+        august_stats = {stat["city"]: stat for stat in result.stats if stat["month"] == "2023-08-01"}
+        self.assertEqual(august_stats["warszawa"]["reasons"], {
+            "out of range squareMeters": 1,
+            "too many fractional digits in centreDistance": 1,
+            "invalid type: contains a NUL character": 1,
+        })
+        self.assertEqual(august_stats["(unknown)"]["reasons"], {"invalid city: contains a NUL character": 1})
+        repeated = initialize_catalogue(self.connection, self.path)
+        self.assertTrue(repeated.already_initialized)
+        self.assertEqual(repeated.stats, result.stats)
+
+    def test_concurrent_initialization_imports_once(self):
+        def initialize():
+            with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
+                connection.commit()
+                return initialize_catalogue(connection, self.path)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = list(executor.map(lambda _: initialize(), range(2)))
+
+        self.assertEqual(sorted(result.already_initialized for result in results), [False, True])
+        self.assertEqual([result.imported for result in results], [11, 11])
+        with self.connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM listing_observations")
+            self.assertEqual(cursor.fetchone()[0], 11)

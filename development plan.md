@@ -25,6 +25,13 @@ The MVP is complete when a buyer can describe their requirements, confirm the in
 
 **Done when** a fresh launch loads all cities from the fixed Kaggle files, counts reconcile by city and month after documented exclusions, and sample values match the source files. A restart returns the same catalogue whether the CSV directory is absent or contains additional files. An interrupted first launch can be retried without leaving duplicate rows or a partial catalogue.
 
+### Align the startup documentation
+
+- Update the [README](README.md) with the ListingLens commands, options, and environment variables supported by this stage. Show how to configure `.env`, open the CLI with `docker compose run --build --rm app`, recognize a successful first import, and reuse the catalogue on the next launch. Explain that PostgreSQL data persists in the named volume. Document the external model setup when the conversational CLI is available.
+- Update the [system design](docs/System%20Design.md) to use PostgreSQL consistently in both diagrams and the cost section. Describe database creation by the Compose service, the application's transactional CSV import, and catalogue reuse on restart. Document that the catalogue includes sales from all cities in the dataset and that the first search demo focuses on Warsaw. Present Pydantic AI and Langfuse as planned choices for the conversational CLI and its evaluation.
+
+**Documentation is done when** a reviewer can follow the README from a clean checkout with Docker, Compose, and the documented database settings, see the import summary in the ListingLens CLI, and restart using the stored catalogue. The system design describes the same startup sequence, database, and dataset scope.
+
 ## 3. Implement deterministic search, ranking, and scenario tools
 
 - Define typed criteria for one or more cities, or all covered cities, for a single observation month. Validate city names against the catalogue and explain when a city is outside the dataset or has no observations for the selected month. Validate hard requirements, optional preferences, supported fields, and result limits. Use explicit units for prices, areas, and distances.
