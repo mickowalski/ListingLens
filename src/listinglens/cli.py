@@ -9,7 +9,7 @@ from pathlib import Path
 
 import psycopg
 import pydantic_ai
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from pydantic_ai import Agent, AgentRunResult, UsageLimits
 from pydantic_ai.exceptions import AgentRunError, ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelMessage
@@ -20,17 +20,17 @@ from listinglens.catalogue.search import SearchResult, search_catalogue
 from listinglens.models import ModelConfigurationError, configured_model
 from listinglens.preferences import SearchCriteria, SearchOptions, get_search_options
 from listinglens.proposal_agent import Clarification, Proposal, create_proposal_agent
-from listinglens.reporting import ReportEvidence, format_criterion, render_report
+from listinglens.reporting import ReportEvidence, format_criterion, format_sort_order, render_report
 from listinglens.reporting_agent import ReportNotes, create_reporting_agent, render_explanations
 
 
 class AnalysisSession(BaseModel):
+    """Analysis operations available to a CLI session."""
+
     model_config = ConfigDict(strict=True, extra="forbid")
 
     run: Callable[..., AgentRunResult[AnalysisOutput]]
     search: Callable[[SearchCriteria], SearchResult]
-    baseline: SearchResult | None = None
-    history: list[ModelMessage] = Field(default_factory=list)
 
 
 def _show_proposal(criteria: SearchCriteria) -> None:
@@ -44,6 +44,7 @@ def _show_proposal(criteria: SearchCriteria) -> None:
             print(f"  - {format_criterion(criterion)}")
         if not criteria_group:
             print("  None")
+    print(f"Sort order  {format_sort_order(criteria.sort)}")
     print(f"Result limit  {criteria.limit}")
     print("Type 'confirm' to accept these criteria or describe a correction.")
 
@@ -78,6 +79,8 @@ def run_proposal_session(
     print("Welcome to ListingLens. Describe the apartment you want to find in the historical catalogue.")
     print("Type 'exit' to quit.")
     history: list[ModelMessage] = []
+    analysis_history: list[ModelMessage] = []
+    baseline: SearchResult | None = None
     pending: SearchCriteria | None = None
     confirmed: SearchCriteria | None = None
     revising = False
@@ -114,25 +117,25 @@ def run_proposal_session(
                     print("There is no proposal ready to confirm.")
                     continue
                 if analysis is not None:
-                    analysis.baseline = analysis.search(pending)
-                    analysis.history.clear()
+                    baseline = analysis.search(pending)
+                    analysis_history.clear()
                     history.clear()
                 confirmed, pending, revising = pending, None, False
                 print("Criteria confirmed for this session. Describe a change to revise them.")
-                if analysis is not None:
-                    show_report(ReportEvidence(analysis.baseline))
+                if baseline is not None:
+                    show_report(ReportEvidence(baseline))
                 continue
 
-            if analysis is not None and analysis.baseline is not None and not revising:
-                deps = AnalysisDependencies(options=options, baseline=analysis.baseline, search=analysis.search)
+            if analysis is not None and baseline is not None and not revising:
+                deps = AnalysisDependencies(options=options, baseline=baseline, search=analysis.search)
                 follow_up = analysis.run(
                     message,
                     deps=deps,
-                    message_history=analysis.history,
+                    message_history=analysis_history,
                     usage_limits=UsageLimits(request_limit=8, tool_calls_limit=6),
                     timeout=45,
                 )
-                analysis.history = follow_up.all_messages()
+                analysis_history = follow_up.all_messages()
                 if isinstance(follow_up.output, Clarification):
                     print(follow_up.output.question)
                     continue

@@ -229,8 +229,8 @@ class ReportingAgentTests(unittest.TestCase):
 
         self.assertEqual(search_counts, [0, 0, 1, 3])
         self.assertEqual(searches, [CRITERIA, WITH_BUDGET.criteria, WITH_OPTIONAL_PARKING.criteria])
-        self.assertEqual(session.baseline, BASELINE)
         self.assertEqual(len(reports), 3 if failure is None else 2)
+        self.assertEqual(reports[-1]["confirmed_criteria"], CRITERIA.model_dump(mode="json"))
         self.assertEqual([section["section"] for section in reports[-1]["sections"]], [1, 2])
         transcript, heading, final_report = output.getvalue().partition("\nFinal report\n")
         self.assertEqual(heading, "\nFinal report\n")

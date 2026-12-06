@@ -11,6 +11,7 @@ from listinglens.preferences import SEARCH_FIELDS, Criterion, FilterValue, Opera
 
 
 _SQL_OPERATORS = {Operator.EQ: "=", Operator.MIN: ">=", Operator.MAX: "<="}
+_SQL_SORT_DIRECTIONS = {"asc": sql.SQL("ASC"), "desc": sql.SQL("DESC")}
 
 
 class Listing(BaseModel):
@@ -69,7 +70,7 @@ def _predicate(criterion: Criterion) -> sql.Composed:
 
 
 def search_catalogue(connection: Connection, criteria: SearchCriteria) -> SearchResult:
-    """Apply inclusive filters and rank by matched preferences, price, city, and source ID."""
+    """Filter the catalogue and sort the full set of matches before limiting it."""
     conditions = [sql.SQL("observation_month = %s")]
     params = [criterion.value for criterion in criteria.preferences]
     params.append(criteria.observation_month)
@@ -80,6 +81,12 @@ def search_catalogue(connection: Connection, criteria: SearchCriteria) -> Search
         conditions.append(_predicate(requirement))
         params.append(requirement.value)
     params.append(criteria.limit)
+
+    order_by = sql.SQL('preference_score DESC, price_pln, city COLLATE "C", source_listing_id COLLATE "C"')
+    if criteria.sort is not None:
+        order_by = sql.SQL("{} {} NULLS LAST, {}").format(
+            sql.Identifier(criteria.sort.field), _SQL_SORT_DIRECTIONS[criteria.sort.direction], order_by
+        )
 
     query = sql.SQL("""
         WITH eligible AS (
@@ -93,7 +100,7 @@ def search_catalogue(connection: Connection, criteria: SearchCriteria) -> Search
         SELECT eligible.*, count(*) OVER () AS match_count,
                cardinality(array_positions(preference_matches, TRUE)) AS preference_score
         FROM eligible
-        ORDER BY preference_score DESC, price_pln, city COLLATE "C", source_listing_id COLLATE "C"
+        ORDER BY {order_by}
         LIMIT %s
     """).format(
         fields=sql.SQL(", ").join(
@@ -102,6 +109,7 @@ def search_catalogue(connection: Connection, criteria: SearchCriteria) -> Search
         ),
         preferences=sql.SQL(", ").join(map(_predicate, criteria.preferences)),
         conditions=sql.SQL(" AND ").join(conditions),
+        order_by=order_by,
     )
     with connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute(query, params)

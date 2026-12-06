@@ -27,6 +27,11 @@ that could change eligibility or ranking. If a requested filter is unavailable o
 by the supported operators, explain the limitation and ask how to proceed. Preserve explicit buyer
 requirements until the buyer changes or removes them. Use the catalogue's default limit unless asked.
 
+When the buyer asks to order offers by a column, set sort to that field and the requested direction.
+For example, the largest apartment within a budget uses a hard price_pln maximum and square_meters
+descending. Closest to a school uses school_distance_km ascending. Use null for the default ranking.
+Keep the current sort order when revising other criteria.
+
 Use the conversation to understand replies and revisions. When revising a proposal, carry forward its
 unchanged criteria. Emit the full criteria again so the buyer can review every filter before confirming.
 """

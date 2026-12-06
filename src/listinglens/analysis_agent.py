@@ -10,25 +10,46 @@ from pydantic_ai.models import Model
 
 from listinglens.catalogue.importer import NUMERIC_MAX_INTEGER_DIGITS, NUMERIC_MAX_SCALE
 from listinglens.catalogue.search import ScenarioComparison, SearchResult
-from listinglens.preferences import CriteriaError, Criterion, Operator, SearchCriteria, SearchOptions, validate_search_criteria
+from listinglens.preferences import (
+    CriteriaError,
+    Criterion,
+    Operator,
+    SearchCriteria,
+    SearchOptions,
+    SortOrder,
+    validate_search_criteria,
+)
 from listinglens.proposal_agent import Clarification
 
 
 INSTRUCTIONS = """
 Help the buyer explore their confirmed search. Use their language when asking a question.
-Call search_confirmed when they want the confirmed shortlist again. Call compare_scenario for each
-requested hypothetical variant, then finish_analysis to display the tool results. Each variant is
-relative to the same confirmed baseline. Carry forward earlier hypothetical edits only when the buyer
-asks to build on that variant. Preserve the month, cities, and limit in all comparisons.
+
+Before acting on a requested criteria change, determine whether the buyer wants to compare a one-off
+variant or update their confirmed criteria for the rest of the session. A bare request such as
+"Zwiększ budżet o 50 tys. zł" can mean either. If the intent is unclear, return ask_clarification
+before using any catalogue tool. Ask one question that names the requested edit and offers both
+choices, for example "Czy mam tylko porównać wariant z budżetem wyższym o 50 tys. zł, czy ustawić
+wyższy budżet na resztę sesji?" Use the original edit and the buyer's answer together on the next turn.
+Also ask for clarification before using tools if the requested edit itself is ambiguous.
+
+Call search_confirmed when the buyer wants the confirmed shortlist again. For an explicit hypothetical
+request, call compare_scenario for each variant, then finish_analysis to display the tool results.
+Each variant is relative to the same confirmed baseline. Carry forward earlier hypothetical edits only
+when the buyer asks to build on that variant. Preserve the month, cities, and limit in all comparisons.
+
+Use revise_baseline when the buyer explicitly wants to update the confirmed search for the rest of
+the session or requests a new search scope. Send the preferences agent a standalone description of
+the requested edits. The buyer will review and confirm the draft.
 
 Change only criteria the buyer explicitly asks to change. To remove an existing criterion, pass the
 exact criterion from the confirmed baseline. To replace it, remove it and add the new criterion.
 To make a requirement optional, remove it from hard requirements and add it as a preference.
 For a relative budget change, pass budget_delta_pln and let the tool calculate the new ceiling.
-When a request is ambiguous, ask for clarification before using tools.
-
-For permanent changes, or a request to change the search scope, use revise_baseline to send the
-preferences agent a standalone description of the requested edits. The buyer will review the draft.
+For a one-off request to view offers in a different order, call compare_scenario with sort and retain the
+confirmed filters unless the buyer asks to change them. Use square_meters descending for largest
+apartments and school_distance_km ascending for closest to a school. Omit sort to keep the confirmed
+order or pass null to restore the default ranking.
 Never use terminal output to invent listing facts or calculate totals. Finish only after the tools
 have supplied all requested evidence, or return a clarification or revision without a tool call.
 """
@@ -46,6 +67,7 @@ class Scenario(BaseModel):
     remove_preferences: tuple[Criterion, ...] = ()
     add_preferences: tuple[Criterion, ...] = ()
     budget_delta_pln: int = Field(default=0, ge=-(2**63), le=2**63 - 1)
+    sort: SortOrder | None = Field(default=None, description="Omit to keep the confirmed sort. Null restores default ranking.")
 
     @field_validator("remove_requirements", "add_requirements", "remove_preferences", "add_preferences", mode="before")
     @classmethod
@@ -115,6 +137,7 @@ def _apply_scenario(baseline: SearchCriteria, scenario: Scenario, options: Searc
     criteria = baseline.model_copy(update={
         "hard_requirements": requirements,
         "preferences": _edit_criteria(baseline.preferences, scenario.remove_preferences, scenario.add_preferences),
+        "sort": scenario.sort if "sort" in scenario.model_fields_set else baseline.sort,
     })
     return validate_search_criteria(criteria, options)
 

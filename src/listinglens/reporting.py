@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from listinglens.catalogue.search import ScenarioComparison, SearchResult
-from listinglens.preferences import SEARCH_FIELDS, Criterion, FilterValue, Operator
+from listinglens.preferences import SEARCH_FIELDS, Criterion, FilterValue, Operator, SortOrder
 
 
 LISTING_COLUMNS = {
@@ -29,6 +29,18 @@ class ReportEvidence:
 
 def field_label(field: str) -> str:
     return field.removesuffix("_pln").removesuffix("_km").replace("_", " ")
+
+
+def format_sort_order(sort: SortOrder | None) -> str:
+    if sort is None:
+        return "preferences matched, then lowest price"
+    label = {
+        "square_meters": "area",
+        "price_per_square_meter_pln": "price per square metre",
+        "preference_score": "preferences matched",
+    }.get(sort.field, field_label(sort.field))
+    direction = "ascending" if sort.direction == "asc" else "descending"
+    return f"{label} ({direction})"
 
 
 def format_criterion(criterion: Criterion) -> str:
@@ -67,18 +79,24 @@ def _render_search(result: SearchResult, baseline_fields: tuple[str, ...] = ()) 
     cities = ", ".join(criteria.cities) if criteria.cities is not None else "all covered cities"
     lines = [
         f"Historical listings · {criteria.observation_month:%Y-%m} · {cities}",
+        f"Sort order  {format_sort_order(criteria.sort)}",
         f"Matches: {result.match_count} · Showing: {len(result.shortlist)}",
     ]
     if not result.shortlist:
         return "\n".join((*lines, "No matching listings."))
 
     criteria_fields = (criterion.field for criterion in (*criteria.hard_requirements, *criteria.preferences))
-    fields = [field for field in dict.fromkeys((*criteria_fields, *baseline_fields)) if field not in LISTING_COLUMNS]
+    sort_fields = (criteria.sort.field,) if criteria.sort else ()
+    fields = [
+        field for field in dict.fromkeys((*criteria_fields, *baseline_fields, *sort_fields))
+        if field in SEARCH_FIELDS and field not in LISTING_COLUMNS
+    ]
     headings = ["Observation", "Source ID", "City", "Month", *LISTING_COLUMNS.values()]
     for field in fields:
         unit = SEARCH_FIELDS[field].unit
         headings.append(f"{field_label(field).capitalize()}{f' ({unit})' if unit else ''}")
-    if criteria.preferences:
+    show_preference_score = bool(criteria.preferences) or "preference_score" in sort_fields
+    if show_preference_score:
         headings.append("Preferences matched")
 
     rows = [headings]
@@ -89,7 +107,7 @@ def _render_search(result: SearchResult, baseline_fields: tuple[str, ...] = ()) 
             format_value(listing.price_per_square_meter_pln),
             *(format_value(listing.fields.get(field)) for field in fields),
         ]
-        if criteria.preferences:
+        if show_preference_score:
             row.append(f"{listing.preference_score}/{len(criteria.preferences)}")
         rows.append(row)
 
@@ -106,7 +124,10 @@ def render_report(evidence: ReportEvidence) -> str:
         changes = criterion_changes(comparison)
         lines = [f"Scenario {number}"]
         lines.extend(f"{action}: {format_criterion(criterion)}" for action, criterion in changes)
-        if not changes:
+        previous_sort = comparison.baseline.criteria.sort
+        if previous_sort != comparison.scenario.criteria.sort:
+            lines.append(f"Previous sort order  {format_sort_order(previous_sort)}")
+        elif not changes:
             lines.append("Criteria unchanged.")
         lines.append(
             f"Matches compared with confirmed search: {comparison.match_delta:+d} "

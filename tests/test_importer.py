@@ -14,7 +14,15 @@ from psycopg import sql
 from listinglens.catalogue import initialize_catalogue
 from listinglens.catalogue.importer import COLUMNS, MONTHS, _convert
 from listinglens.catalogue.search import ScenarioComparison, search_catalogue
-from listinglens.preferences import Criterion, SearchCriteria, get_search_options, validate_search_criteria
+from listinglens.preferences import (
+    SORT_FIELDS,
+    Criterion,
+    SearchCriteria,
+    SortOrder,
+    get_search_options,
+    validate_search_criteria,
+)
+from listinglens.reporting import ReportEvidence, render_report
 
 
 class ConversionTests(unittest.TestCase):
@@ -135,6 +143,55 @@ class ImportIntegrationTests(unittest.TestCase):
             "hard_requirements": (Criterion(field="price_pln", operator="max", value=1),),
         }))
         self.assertEqual((empty.match_count, empty.shortlist), (0, ()))
+
+    def test_search_sorts_all_matches_before_applying_the_limit(self):
+        month = MONTHS[-1]
+        path = self.path / f"apartments_pl_{month:%Y_%m}.csv"
+        with path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=COLUMNS)
+            writer.writeheader()
+            writer.writerows([
+                {**self.row, "id": "near", "schoolDistance": "0.2", "hasBalcony": "no"},
+                {**self.row, "id": "near-balcony", "schoolDistance": "0.2", "hasBalcony": "yes"},
+                {**self.row, "id": "large", "squareMeters": "80", "price": "450000", "schoolDistance": "1.5"},
+                {**self.row, "id": "no-distance", "squareMeters": "60", "hasBalcony": "yes"},
+                {**self.row, "id": "over-budget", "squareMeters": "95", "price": "500000", "schoolDistance": "0.1"},
+            ])
+        initialize_catalogue(self.connection, self.path)
+        criteria = SearchCriteria(
+            observation_month=month,
+            cities=("warszawa",),
+            hard_requirements=(Criterion(field="price_pln", operator="max", value=450000),),
+            preferences=(Criterion(field="has_balcony", operator="eq", value=True),),
+            limit=2,
+        )
+
+        for field in SORT_FIELDS:
+            with self.subTest(field=field):
+                result = search_catalogue(self.connection, criteria.model_copy(update={
+                    "sort": SortOrder(field=field, direction="asc"),
+                }))
+                self.assertEqual((result.match_count, len(result.shortlist)), (4, 2))
+
+        orders = (
+            ("square_meters", "desc", 2, ["large", "no-distance"]),
+            ("school_distance_km", "asc", 4, ["near-balcony", "near", "large", "no-distance"]),
+            ("school_distance_km", "desc", 4, ["large", "near-balcony", "near", "no-distance"]),
+            ("price_per_square_meter_pln", "asc", 2, ["large", "no-distance"]),
+        )
+        for field, direction, limit, expected in orders:
+            with self.subTest(field=field, direction=direction):
+                result = search_catalogue(self.connection, criteria.model_copy(update={
+                    "sort": SortOrder(field=field, direction=direction),
+                    "limit": limit,
+                }))
+                self.assertEqual([row.source_listing_id for row in result.shortlist], expected)
+                if field == "school_distance_km":
+                    report = render_report(ReportEvidence(result))
+                    self.assertIn("School distance (km)", report)
+                    order_label = "ascending" if direction == "asc" else "descending"
+                    self.assertIn(f"Sort order  school distance ({order_label})", report)
+                    self.assertIn("unknown", report.splitlines()[-1])
 
     def test_atomic_import_statistics_and_restart_without_files(self):
         path = self.path / "apartments_pl_2023_08.csv"

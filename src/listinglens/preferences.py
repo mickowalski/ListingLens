@@ -3,7 +3,7 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from psycopg import Connection, sql
 from psycopg.rows import tuple_row
@@ -58,6 +58,10 @@ SEARCH_FIELDS = {
     for column, kind in COLUMNS.values()
     if column not in ("source_listing_id", "city")
 }
+SORT_FIELDS = (
+    "observation_id", "source_listing_id", "observation_month", "city",
+    *SEARCH_FIELDS, "price_per_square_meter_pln", "preference_score",
+)
 _NONNEGATIVE_FIELDS = {"price_pln", "square_meters", "rooms", "floor_count", "poi_count"} | {
     _FIELD_NAMES[column] for column in _DISTANCE_COLUMNS
 }
@@ -128,6 +132,22 @@ class Criterion(BaseModel):
         return number
 
 
+class SortOrder(BaseModel):
+    """Sort matching offers by one catalogue or report column."""
+
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
+    field: str = Field(json_schema_extra={"enum": list(SORT_FIELDS)})
+    direction: Literal["asc", "desc"]
+
+    @field_validator("field")
+    @classmethod
+    def validate_field(cls, field: str) -> str:
+        if field not in SORT_FIELDS:
+            raise ValueError(f"Unsupported sort field: {field!r}.")
+        return field
+
+
 class SearchCriteria(BaseModel):
     """A proposal for one historical month. None explicitly selects all covered cities."""
 
@@ -138,6 +158,7 @@ class SearchCriteria(BaseModel):
     hard_requirements: tuple[Criterion, ...] = ()
     preferences: tuple[Criterion, ...] = ()
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
+    sort: SortOrder | None = Field(default=None, description="Null uses the default preference ranking.")
 
     @field_validator("observation_month")
     @classmethod
