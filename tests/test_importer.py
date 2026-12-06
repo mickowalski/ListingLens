@@ -13,6 +13,7 @@ from psycopg import sql
 
 from listinglens.catalogue import initialize_catalogue
 from listinglens.catalogue.importer import COLUMNS, MONTHS, _convert
+from listinglens.catalogue.search import ScenarioComparison, search_catalogue
 from listinglens.preferences import Criterion, SearchCriteria, get_search_options, validate_search_criteria
 
 
@@ -80,6 +81,51 @@ class ImportIntegrationTests(unittest.TestCase):
         self.connection.commit()
         self.connection.close()
         self.directory.cleanup()
+
+    def test_search_filters_and_ranks_imported_observations(self):
+        month = MONTHS[-1]
+        path = self.path / f"apartments_pl_{month:%Y_%m}.csv"
+        with path.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=COLUMNS)
+            writer.writeheader()
+            writer.writerows([
+                {**self.row, "id": "z-tie", "price": "450000", "hasBalcony": "yes"},
+                {**self.row, "id": "a-tie", "price": "450000", "hasBalcony": "yes"},
+                {**self.row, "id": "unknown", "price": "400000"},
+                {**self.row, "id": "no-balcony", "price": "420000", "hasBalcony": "no"},
+                {**self.row, "id": "unknown-elevator", "hasElevator": "", "hasBalcony": "yes"},
+                {**self.row, "id": "above-budget", "price": "500000", "hasBalcony": "yes"},
+                {**self.row, "id": "other-city", "city": "lodz"},
+            ])
+        initialize_catalogue(self.connection, self.path)
+        budget = Criterion(field="price_pln", operator="max", value=450000)
+        elevator = Criterion(field="has_elevator", operator="eq", value=True)
+        balcony = Criterion(field="has_balcony", operator="eq", value=True)
+        criteria = SearchCriteria(
+            observation_month=month, cities=("warszawa",), hard_requirements=(budget, elevator),
+            preferences=(balcony,), limit=3,
+        )
+        baseline = search_catalogue(self.connection, criteria)
+        self.assertEqual(baseline.match_count, 4)
+        self.assertEqual([row.source_listing_id for row in baseline.shortlist], ["a-tie", "z-tie", "unknown"])
+        self.assertEqual(baseline.shortlist[-1].preference_matches, (None,))
+        self.assertEqual(baseline.shortlist[-1].preference_score, 0)
+        self.assertEqual(baseline.shortlist[-1].price_per_square_meter_pln, Decimal("10000.00"))
+
+        new_budget = Criterion(field="price_pln", operator="max", value=500000)
+        scenario = search_catalogue(self.connection, criteria.model_copy(update={"hard_requirements": (new_budget, elevator)}))
+        comparison = ScenarioComparison(baseline=baseline, scenario=scenario)
+        self.assertEqual(comparison.match_delta, 1)
+        self.assertEqual([row.source_listing_id for row in comparison.added], ["above-budget"])
+        self.assertEqual([row.source_listing_id for row in comparison.removed], ["unknown"])
+        self.assertFalse(ScenarioComparison(baseline=baseline, scenario=baseline).shortlist_changed)
+
+        all_cities = search_catalogue(self.connection, criteria.model_copy(update={"cities": ("warszawa", "lodz")}))
+        self.assertEqual(all_cities.match_count, 5)
+        empty = search_catalogue(self.connection, criteria.model_copy(update={
+            "hard_requirements": (Criterion(field="price_pln", operator="max", value=1),),
+        }))
+        self.assertEqual((empty.match_count, empty.shortlist), (0, ()))
 
     def test_atomic_import_statistics_and_restart_without_files(self):
         path = self.path / "apartments_pl_2023_08.csv"

@@ -18,7 +18,9 @@ docker compose run --build --rm app
 
 Compose starts PostgreSQL and waits for it to be ready. On a fresh database, ListingLens initializes the catalogue and reports the import result before opening the CLI. Later launches reuse the stored catalogue.
 
-Try `Szukam mieszkania w Warszawie z czerwca 2024 do 700 000 zł. Balkon jest mile widziany.` The agent asks about missing or ambiguous criteria and shows the scope, hard requirements, preferences and result limit. Describe a correction or type `confirm` to save the draft as the confirmed criteria for this session. Type `exit` or `quit` to close the CLI.
+Try `Szukam mieszkania w Warszawie z czerwca 2024 do 700 000 zł. Miejsce parkingowe jest obowiązkowe, a balkon mile widziany.` The preferences agent clarifies the request and shows the draft criteria. Describe a correction, or type `confirm` to save the criteria and search the historical catalogue.
+
+Then ask `Porównaj dwa warianty. W pierwszym zwiększ budżet o 50 000 zł, a w drugim potraktuj parking jako opcjonalny.` The analysis agent compares each variant with the confirmed search and shows the match counts and shortlist changes. Comparisons keep the confirmed month, cities and result limit. To change the criteria for future searches, ask for a permanent revision and confirm the new draft. Use `cancel` to discard a revision or `exit` to close the CLI.
 
 For Ollama, set `LISTINGLENS_MODEL_PROVIDER=ollama`, `LISTINGLENS_MODEL` to a pulled model that supports function calling, and `OLLAMA_BASE_URL` to the server's URL ending in `/v1`. The Compose default is `http://host.docker.internal:11434/v1` for Docker Desktop. Use a URL reachable from the container for other setups. On a direct host run, export the same model variables in the shell and use `http://localhost:11434/v1` for an Ollama server on that host.
 
@@ -32,7 +34,7 @@ The source is [Apartment Prices in Poland](https://www.kaggle.com/datasets/krzys
 
 The 11 files contain 195,568 observations across 15 city labels, including 59,246 for `warszawa`. A filename supplies the observation month. The importer keeps source IDs and city names, preserves missing values as SQL `NULL`, and converts amenity values `yes` and `no` to booleans. Each observation is identified by its month, city, and source listing ID. The same source ID can recur in different months.
 
-Invalid rows are rejected with reasons, and duplicate month, city, and ID combinations retain the first valid row. Import statistics are reported by month and city. Initialization stops if a required sales file is missing, has an invalid header, or contains no valid observations. The first import and its completion marker share a transaction. A failure rolls back the import and a later launch can retry it. Concurrent starts are serialized. Once initialization succeeds, the stored catalogue is reused on subsequent starts.
+Invalid rows are rejected with reasons, and duplicate month, city, and ID combinations retain the first valid row. Import statistics are reported by month and city. Initialization stops if a required sales file is missing, has an invalid header, or contains no valid observations. The importer runs [`schema.sql`](src/listinglens/catalogue/schema.sql) in the same transaction as the first import and its completion marker. A failure rolls back all three operations, and a later launch can retry initialization. Concurrent starts are serialized. Once initialization succeeds, the stored catalogue is reused on subsequent starts.
 
 Source row counts across all 11 snapshots by city label
 
@@ -56,4 +58,4 @@ Source row counts across all 11 snapshots by city label
 
 The source ID identifies an offer and can recur across months. An offer ID does not by itself identify a property independently of the offer. The most frequently missing fields are condition (146,307), building material (77,382), property type (42,261), floor (34,594), and build year (32,216). Elevator is missing in 9,702 rows. Each amenity column contains only `yes`, `no`, or an empty value.
 
-The data contains historical asking prices and does not establish current availability. The first planned search demo focuses on Warsaw. The proposal agent uses Pydantic AI. Search, comparison and Langfuse evaluation are planned for later stages.
+The prices are historical asking prices. ListingLens ranks matches by the number of optional criteria they satisfy, then by ascending price, city, and source listing ID. Unknown fields cannot satisfy a hard requirement and receive no ranking credit. The proposal and analysis agents use Pydantic AI. The reporting agent and Langfuse evaluation are planned for later stages.

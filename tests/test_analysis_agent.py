@@ -1,0 +1,116 @@
+import json
+import unittest
+from contextlib import redirect_stdout
+from datetime import date
+from decimal import Decimal
+from io import StringIO
+from unittest.mock import patch
+
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+
+from listinglens.analysis_agent import AnalysisDependencies, create_analysis_agent
+from listinglens.catalogue.search import SearchResult
+from listinglens.cli import AnalysisSession, run_proposal_session
+from listinglens.preferences import Criterion, Operator, SearchCriteria, SearchOptions
+from listinglens.proposal_agent import create_proposal_agent
+
+
+JUNE = date(2024, 6, 1)
+BUDGET = Criterion(field="price_pln", operator="max", value=700000)
+PARKING = Criterion(field="has_parking_space", operator="eq", value=True)
+BASELINE = SearchCriteria(observation_month=JUNE, cities=("warszawa",), hard_requirements=(BUDGET, PARKING))
+OPTIONS: SearchOptions = {
+    "cities_by_month": {"2024-06-01": ["warszawa"]},
+    "fields": {
+        "price_pln": {"kind": "integer", "unit": "PLN", "operators": tuple(Operator), "labels": None},
+        "has_parking_space": {"kind": "boolean", "unit": None, "operators": (Operator.EQ,), "labels": None},
+    },
+    "default_limit": 10,
+    "max_limit": 100,
+}
+
+
+def call(name, **args):
+    return ToolCallPart(name, json.dumps(args))
+
+
+class AnalysisAgentTests(unittest.TestCase):
+    def test_out_of_scope_tool_arguments_are_retried_without_searching(self):
+        searches = []
+        baseline = SearchResult(criteria=BASELINE, match_count=2, shortlist=())
+
+        def search(criteria):
+            searches.append(criteria)
+            return SearchResult(criteria=criteria, match_count=4, shortlist=())
+
+        responses = iter([
+            call("compare_scenario", cities=["lodz"], budget_delta_pln=50000),
+            call("compare_scenario", budget_delta_pln=50000),
+            call("finish_analysis"),
+        ])
+
+        def respond(messages, info):
+            if searches:
+                returned = next(part for part in messages[-1].parts if isinstance(part, ToolReturnPart))
+                self.assertEqual(returned.content["match_delta"], 2)
+            return ModelResponse(parts=[next(responses)])
+
+        deps = AnalysisDependencies(options=OPTIONS, baseline=baseline, search=search)
+        create_analysis_agent(FunctionModel(respond)).run_sync("A gdyby dołożyć 50 tys.?", deps=deps)
+
+        self.assertEqual(len(searches), 1)
+        self.assertEqual(searches[0].cities, BASELINE.cities)
+        self.assertEqual(searches[0].observation_month, JUNE)
+        self.assertEqual(searches[0].hard_requirements[0].value, Decimal(750000))
+        self.assertEqual(deps.comparisons[0].baseline.criteria, BASELINE)
+
+    def test_cli_compares_two_alternatives_and_requires_confirmation_for_new_baseline(self):
+        searches = []
+        proposal_options = iter((BASELINE, BASELINE.model_copy(update={"hard_requirements": (BUDGET,)})))
+        parking = PARKING.model_dump(mode="json")
+        responses = iter([
+            ModelResponse(parts=[
+                call("compare_scenario", budget_delta_pln=50000),
+                call("compare_scenario", remove_requirements=[parking], add_preferences=[parking]),
+            ]),
+            ModelResponse(parts=[call("finish_analysis")]),
+            ModelResponse(parts=[call("revise_baseline", request="Usuń wymóg miejsca parkingowego na stałe.")]),
+        ])
+
+        def propose(messages, info):
+            return ModelResponse(parts=[ToolCallPart("propose_criteria", next(proposal_options).model_dump_json())])
+
+        def analyse(messages, info):
+            return next(responses)
+
+        def search(criteria):
+            searches.append(criteria)
+            return SearchResult(criteria=criteria, match_count=len(searches), shortlist=())
+
+        inputs = iter([
+            "Warszawa, czerwiec 2024, do 700 tys., z parkingiem", "confirm",
+            "Porównaj podniesienie budżetu o 50 tys. i opcjonalny parking",
+            "Usuń wymóg parkingu na stałe", "confirm", "quit",
+        ])
+        search_counts = []
+
+        def read(prompt):
+            search_counts.append(len(searches))
+            return next(inputs)
+
+        agent = create_proposal_agent(FunctionModel(propose))
+        analysis_agent = create_analysis_agent(FunctionModel(analyse))
+        analysis = AnalysisSession(run=analysis_agent.run_sync, search=search)
+        output = StringIO()
+        with patch("builtins.input", side_effect=read), redirect_stdout(output):
+            run_proposal_session(agent, OPTIONS, analysis)
+
+        self.assertEqual(search_counts, [0, 0, 1, 3, 3, 4])
+        self.assertEqual(searches[0], BASELINE)
+        self.assertIn(PARKING, searches[1].hard_requirements)
+        self.assertEqual(searches[2].hard_requirements, (BUDGET,))
+        self.assertEqual(searches[2].preferences, (PARKING,))
+        self.assertEqual(searches[3].preferences, ())
+        self.assertIn("Matches compared with confirmed search: +1", output.getvalue())
+        self.assertIn("Matches compared with confirmed search: +2", output.getvalue())

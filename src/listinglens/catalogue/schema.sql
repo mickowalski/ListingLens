@@ -1,0 +1,42 @@
+CREATE TABLE IF NOT EXISTS listing_observations (
+    observation_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    observation_month date NOT NULL,
+    source_listing_id text NOT NULL,
+    city text NOT NULL,
+    type text,
+    square_meters numeric NOT NULL,
+    rooms integer NOT NULL,
+    floor integer,
+    floor_count integer,
+    build_year integer,
+    latitude numeric,
+    longitude numeric,
+    centre_distance numeric,
+    poi_count integer,
+    school_distance numeric,
+    clinic_distance numeric,
+    post_office_distance numeric,
+    kindergarten_distance numeric,
+    restaurant_distance numeric,
+    college_distance numeric,
+    pharmacy_distance numeric,
+    ownership text,
+    building_material text,
+    condition text,
+    has_parking_space boolean,
+    has_balcony boolean,
+    has_elevator boolean,
+    has_security boolean,
+    has_storage_room boolean,
+    price bigint NOT NULL,
+    UNIQUE (observation_month, city, source_listing_id)
+);
+
+CREATE TABLE IF NOT EXISTS catalogue_import (
+    id smallint PRIMARY KEY CHECK (id = 1),
+    completed_at timestamptz NOT NULL DEFAULT now(),
+    imported integer NOT NULL,
+    duplicates integer NOT NULL,
+    rejected integer NOT NULL,
+    stats jsonb NOT NULL
+);

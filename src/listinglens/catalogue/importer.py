@@ -5,6 +5,7 @@ import json
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from importlib import resources
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
@@ -48,50 +49,6 @@ NUMERIC_MAX_SCALE = 16_383
 MONTHS = [date(2023, month, 1) for month in range(8, 13)] + [
     date(2024, month, 1) for month in range(1, 7)
 ]
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS listing_observations (
-    observation_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    observation_month date NOT NULL,
-    source_listing_id text NOT NULL,
-    city text NOT NULL,
-    type text,
-    square_meters numeric NOT NULL,
-    rooms integer NOT NULL,
-    floor integer,
-    floor_count integer,
-    build_year integer,
-    latitude numeric,
-    longitude numeric,
-    centre_distance numeric,
-    poi_count integer,
-    school_distance numeric,
-    clinic_distance numeric,
-    post_office_distance numeric,
-    kindergarten_distance numeric,
-    restaurant_distance numeric,
-    college_distance numeric,
-    pharmacy_distance numeric,
-    ownership text,
-    building_material text,
-    condition text,
-    has_parking_space boolean,
-    has_balcony boolean,
-    has_elevator boolean,
-    has_security boolean,
-    has_storage_room boolean,
-    price bigint NOT NULL,
-    UNIQUE (observation_month, city, source_listing_id)
-);
-CREATE TABLE IF NOT EXISTS catalogue_import (
-    id smallint PRIMARY KEY CHECK (id = 1),
-    completed_at timestamptz NOT NULL DEFAULT now(),
-    imported integer NOT NULL,
-    duplicates integer NOT NULL,
-    rejected integer NOT NULL,
-    stats jsonb NOT NULL
-);
-"""
 
 
 class ImportResult(BaseModel):
@@ -161,10 +118,11 @@ def initialize_catalogue(connection, csv_dir):
     Pass a fresh psycopg connection with autocommit disabled. The returned stats
     contain imported, duplicate and rejected counts by month and city.
     """
+    schema_sql = resources.files("listinglens.catalogue").joinpath("schema.sql").read_text(encoding="utf-8")
     with connection.transaction():
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_xact_lock(%s)", (7592346837261,))
-            cursor.execute(SCHEMA)
+            cursor.execute(schema_sql, prepare=False)
             cursor.execute("SELECT imported, duplicates, rejected, stats FROM catalogue_import WHERE id = 1")
             existing = cursor.fetchone()
             if existing:
