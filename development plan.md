@@ -2,9 +2,13 @@
 
 ## Starting point and MVP goal
 
-The NestScout conversational CLI and Compose configuration provide the reference implementation. This plan builds on the [proposal](docs/Proposal.md) and [system design](docs/System%20Design.md). The historical catalogue covers every Polish city represented in the source dataset. The plan adopts PostgreSQL for both the default containerized database and a user-managed local database.
+The NestScout conversational CLI and Compose configuration provide the reference implementation. This plan builds on the [proposal](docs/Proposal.md) and [system design](docs/System%20Design.md). The sole source of listings for the MVP is a fixed Kaggle dataset of historical apartment sales across 15 Polish cities. The plan adopts PostgreSQL for both the default containerized database and a user-managed local database.
 
-The MVP is complete when a buyer can describe their requirements, confirm the interpreted criteria, get a shortlist of historical apartment sale listings from the cities they selected, and compare it with a second scenario. A clean checkout contains the application and source CSVs. After the user supplies the external model provider, model name, API key, and database settings in `.env`, one documented Docker Compose command builds and starts the CLI and PostgreSQL without host-installed Python or PostgreSQL. The application uses the configured external model API. First launch requires network access to download images and connect to the provider. The application can also run directly on the host with Python and uv while PostgreSQL runs in Docker Compose; an existing PostgreSQL instance remains an optional alternative. It populates the configured database automatically on the first successful launch against that database and reuses the same historical data on subsequent launches. The demo will raise the budget by PLN 50,000 while keeping the selected cities, observation month, and all other criteria fixed.
+The MVP is complete when a buyer can describe their requirements, confirm the interpreted criteria, get a shortlist of historical apartment sale listings from the cities they selected, and compare it with a second scenario. The first search demo focuses on Warsaw and raises the budget by PLN 50,000 while keeping the city, observation month, and all other criteria fixed.
+
+A clean checkout contains the application and source CSVs. After the user supplies the external model provider, model name, API key, and database settings in `.env`, one documented Docker Compose command builds and starts the CLI and PostgreSQL without host-installed Python or PostgreSQL. The application uses the configured external model API. First launch requires network access to download images and connect to the provider. The application can also run directly on the host with Python and uv while PostgreSQL runs in Docker Compose. A user-managed PostgreSQL instance is another option.
+
+The application imports the dataset once per database on the first successful initialization. All searches and scenario comparisons use that stored catalogue, including after restarts.
 
 ## 1. Set up the ListingLens commands
 
@@ -23,7 +27,7 @@ The MVP is complete when a buyer can describe their requirements, confirm the in
 - Initialize the ListingLens schema and load only the expected Kaggle files in a single transaction on the first launch against a fresh database. Serialize concurrent attempts and record completion in the database with the import. If any expected file is missing, show its name and directory. If initialization fails, roll back and retry the same import on the next launch.
 - Use the initially loaded catalogue as a fixed snapshot for the lifetime of the database. On later launches, open the completed PostgreSQL catalogue directly. Report imported, skipped, duplicate, and rejected rows by city and month during initialization, with reasons for rejection. Keep the source CSVs in `data/archive` in the repository with the applicable Apache 2.0 redistribution notices, and keep database backups out of version control.
 
-**Done when** a fresh launch loads all cities from the fixed Kaggle files, counts reconcile by city and month after documented exclusions, and sample values match the source files. A restart returns the same catalogue whether the CSV directory is absent or contains additional files. An interrupted first launch can be retried without leaving duplicate rows or a partial catalogue.
+**Done when** a fresh launch loads all cities from the fixed Kaggle files, counts reconcile by city and month after documented exclusions, and sample values match the source files. A restart returns the same catalogue if the CSV directory is absent, source files have changed, or additional files are present. An interrupted first launch can be retried without leaving duplicate rows or a partial catalogue.
 
 ### Align the startup documentation
 
@@ -78,3 +82,5 @@ The MVP is complete when a buyer can describe their requirements, confirm the in
 ## After the MVP
 
 Investigate cross-month price histories within the existing dataset once listing identity is understood. Use the evaluation set to decide whether a separate verification agent improves results enough to justify its latency and cost.
+
+Assess potential sources of current listings and decide how to measure freshness and coverage.

@@ -3,12 +3,12 @@
 import csv
 import json
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel, ConfigDict
 
 
 # Source names are kept here to make the mapping to SQL columns explicit.
@@ -94,8 +94,9 @@ CREATE TABLE IF NOT EXISTS catalogue_import (
 """
 
 
-@dataclass(frozen=True)
-class ImportResult:
+class ImportResult(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+
     already_initialized: bool
     imported: int
     duplicates: int
@@ -167,10 +168,16 @@ def initialize_catalogue(connection, csv_dir):
             cursor.execute("SELECT imported, duplicates, rejected, stats FROM catalogue_import WHERE id = 1")
             existing = cursor.fetchone()
             if existing:
-                stats = existing[3]
+                imported, duplicates, rejected, stats = existing
                 if isinstance(stats, str):
                     stats = json.loads(stats)
-                return ImportResult(True, existing[0], existing[1], existing[2], stats)
+                return ImportResult(
+                    already_initialized=True,
+                    imported=imported,
+                    duplicates=duplicates,
+                    rejected=rejected,
+                    stats=stats,
+                )
 
             files = _files(Path(csv_dir))
             totals = Counter()
@@ -215,7 +222,13 @@ def initialize_catalogue(connection, csv_dir):
                  "reasons": {name.removeprefix("reason: "): count for name, count in counts.items() if name.startswith("reason: ")}}
                 for (month, city), counts in sorted(details.items())
             ]
-            result = ImportResult(False, totals["imported"], totals["duplicates"], totals["rejected"], stats)
+            result = ImportResult(
+                already_initialized=False,
+                imported=totals["imported"],
+                duplicates=totals["duplicates"],
+                rejected=totals["rejected"],
+                stats=stats,
+            )
             cursor.execute(
                 "INSERT INTO catalogue_import (id, imported, duplicates, rejected, stats) VALUES (1, %s, %s, %s, %s)",
                 (result.imported, result.duplicates, result.rejected, Jsonb(stats)),

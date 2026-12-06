@@ -9,7 +9,7 @@ Apartment buyers can filter listings by budget, location, and size, but they sti
 **Inputs and outputs**
 
 - **Buyer input.** A request in natural language describing a budget, location, requirements, and preferences, followed by refinements during the conversation.
-- **Prototype data.** The *Apartment Prices in Poland* dataset from Kaggle. The MVP uses monthly sales CSVs from August 2023 to June 2024, containing about 196,000 observations across all cities, and focuses on the Warsaw subset. The files include asking price, floor area, room count, floor, selected amenities, and distances to points of interest.
+- **Prototype data.** The *Apartment Prices in Poland* dataset from Kaggle is the sole source of listings for the MVP. The application imports the fixed monthly sales CSVs from August 2023 to June 2024 once per PostgreSQL database. The catalogue covers about 196,000 observations across 15 cities, and the first search demo focuses on Warsaw. The files include asking price, floor area, room count, floor, selected amenities, and distances to points of interest.
 - **Output.** A shortlist with a side-by-side comparison, reasons for including each apartment, and any missing information that affects the decision. Results show the observation month and identify the listings as historical.
 
 **Proposed solution**

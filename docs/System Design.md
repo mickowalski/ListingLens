@@ -1,6 +1,6 @@
 # System Design Document
 
-The current stage initializes a PostgreSQL catalogue from the bundled sales CSVs and opens a CLI with a welcome message and import status. The conversational search workflow described below is planned for the MVP.
+The current stage initializes a PostgreSQL catalogue from the bundled sales CSVs and opens a conversational CLI to clarify, propose and confirm search criteria. The search and comparison steps described below are planned for the MVP.
 
 ## Problem and current process
 
@@ -11,7 +11,7 @@ Rules can filter prices and calculate differences. An LLM can interpret preferen
 ## Inputs and outputs
 
 - **Buyer request:** free text entered in a conversational command-line interface, one message at a time. Follow-up messages can change saved criteria.
-- **Prototype catalogue:** 11 monthly sales CSV files from the Kaggle Apartment Prices in Poland dataset, August 2023 to June 2024, containing 195,568 observations across 15 cities. Import is a local batch operation. The first search demo focuses on Warsaw.
+- **Prototype catalogue:** 11 monthly sales CSV files from the Kaggle Apartment Prices in Poland dataset, August 2023 to June 2024, containing 195,568 observations across 15 cities. The application imports this fixed dataset once per PostgreSQL database. The stored catalogue is the sole source of listing data for the MVP. The first search demo focuses on Warsaw.
 - **Criteria:** structured JSON containing the observation month, location, hard requirements and preferences. Correctness means it reflects the buyer's confirmed intent and contains valid values.
 - **Shortlist and scenario comparison:** a buyer-facing table and explanation with listing IDs, source month, prices, matching features and missing information. Correctness means every displayed value matches the catalogue, all hard filters are applied, and explanations are supported by tool results. The buyer can verify the criteria and results.
 
@@ -33,7 +33,7 @@ Rules can filter prices and calculate differences. An LLM can interpret preferen
 | Search and scenarios | Local catalogue and read-only search tools | Results are limited to the selected historical snapshot. |
 | Explanation | Tool results and confirmed criteria | Unsupported claims must be rejected or flagged. |
 
-Sources and retrieval for current listings are still to be determined. The prototype does not depend on live scraping.
+Choosing sources and a refresh process for current listings is post-MVP work.
 
 ## Components and diagram
 
@@ -89,7 +89,7 @@ The preferences agent interprets the buyer's needs, distinguishes requirements f
 
 Use existing language models through an API for the preferences, analysis and reporting agents, with tool calling for the analysis agent. The exact models are undecided and may be shared across roles. Start evaluation with a strong model, then compare a smaller or cheaper model on the same test conversations. No live model run for this proposed workflow has been validated yet. Search and arithmetic remain application tools.
 
-The planned Pydantic AI integration will select the provider and model in one place. The CLI and experiment runner can then use the same interface. Keep provider setup in one place so the developer can switch between OpenAI and local Ollama without changing agent logic, prompts, output schemas or tools. Choose the evaluation judge independently of the agent model.
+The proposal agent uses Pydantic AI. The CLI selects OpenAI or local Ollama and the configured model through the same provider setup. The experiment runner should reuse that setup and select its evaluation judge independently of the agent model.
 
 Test [Meta Llama 3.1 8B](https://ollama.com/library/llama3.1) as a local candidate for the agent roles using [Ollama through Pydantic AI](https://pydantic.dev/docs/ai/models/ollama/). Compare it with the baseline model on the same Polish-language buyer conversations in Langfuse. Measure how accurately each model interprets buyer criteria, selects and calls tools, and supports conclusions with tool results. Use the same separate judge model and scoring prompt for both experiment runs.
 

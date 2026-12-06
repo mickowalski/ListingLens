@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from psycopg import sql
 
 from listinglens.catalogue import initialize_catalogue
 from listinglens.catalogue.importer import COLUMNS, MONTHS, _convert
+from listinglens.preferences import Criterion, SearchCriteria, get_search_options, validate_search_criteria
 
 
 class ConversionTests(unittest.TestCase):
@@ -157,6 +159,28 @@ class ImportIntegrationTests(unittest.TestCase):
         repeated = initialize_catalogue(self.connection, self.path)
         self.assertTrue(repeated.already_initialized)
         self.assertEqual(repeated.stats, result.stats)
+
+    def test_search_options_reflect_imported_cities_months_and_labels(self):
+        month = MONTHS[-1]
+        path = self.path / f"apartments_pl_{month:%Y_%m}.csv"
+        with path.open("a", encoding="utf-8", newline="") as output:
+            writer = csv.DictWriter(output, fieldnames=COLUMNS)
+            writer.writerow({**self.row, "city": "lodz", "type": "block"})
+        initialize_catalogue(self.connection, self.path)
+
+        options = get_search_options(self.connection)
+        self.assertEqual(list(options["cities_by_month"]), [month.isoformat() for month in MONTHS])
+        self.assertEqual(options["cities_by_month"][month.isoformat()], ["lodz", "warszawa"])
+        self.assertEqual(options["cities_by_month"][MONTHS[0].isoformat()], ["warszawa"])
+        self.assertEqual(options["fields"]["property_type"]["labels"], ["block"])
+        self.assertEqual(options["fields"]["condition"]["labels"], [])
+        self.assertEqual(options["fields"]["price_pln"]["unit"], "PLN")
+        self.assertEqual(options["fields"]["school_distance_km"]["unit"], "km")
+        self.assertEqual(json.loads(json.dumps(options))["fields"]["has_elevator"]["operators"], ["eq"])
+
+        preference = Criterion(field="property_type", operator="eq", value="block")
+        proposal = SearchCriteria(observation_month=month, cities=("Łódź",), preferences=(preference,))
+        self.assertEqual(validate_search_criteria(proposal, options).cities, ("lodz",))
 
     def test_concurrent_initialization_imports_once(self):
         def initialize():

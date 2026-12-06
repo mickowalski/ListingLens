@@ -25,6 +25,11 @@ services:
       DB_USER: ${DB_USER:-listinglens}
       DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       LISTINGLENS_CSV_DIR: /app/data/archive
+      LISTINGLENS_MODEL_PROVIDER: ${LISTINGLENS_MODEL_PROVIDER:-openai}
+      LISTINGLENS_MODEL: ${LISTINGLENS_MODEL:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}
+      OLLAMA_API_KEY: ${OLLAMA_API_KEY:-}
     volumes:
       - ./data/archive:/app/data/archive:ro
     stdin_open: true

@@ -1,6 +1,6 @@
 # ListingLens
 
-ListingLens is a Python CLI for a historical catalogue of apartment listings. The current stage imports the bundled sales data into PostgreSQL and opens a CLI with a welcome message and catalogue status. The [proposal](docs/Proposal.md) and [system design](docs/System%20Design.md) describe the planned conversational search and comparison workflow.
+ListingLens is a conversational CLI for a historical catalogue of apartment listings. It imports the bundled sales data into PostgreSQL and helps buyers turn their requests into search criteria they can review and confirm. The full search and comparison workflow is described in the [proposal](docs/Proposal.md) and [system design](docs/System%20Design.md).
 
 ## Run with Docker Compose
 
@@ -10,15 +10,19 @@ Install Docker and the Docker Compose plugin, then configure the database and st
 cp .env.example .env
 ```
 
-Set `DB_PASSWORD` in `.env`. The example sets `DB_NAME` and `DB_USER` to `listinglens`. The application connects to the `db` service within the Compose network. First launch may need network access to download the container images and Python dependencies.
+Set `DB_PASSWORD`, `LISTINGLENS_MODEL` and `OPENAI_API_KEY` in `.env`. Choose an OpenAI model available to your account that supports function calling. The example uses `LISTINGLENS_MODEL_PROVIDER=openai` and sets `DB_NAME` and `DB_USER` to `listinglens`. First launch may need network access to download container images and Python dependencies.
 
 ```sh
 docker compose run --build --rm app
 ```
 
-Compose starts PostgreSQL and waits for it to be ready. On a fresh database, ListingLens initializes the catalogue and reports the import result before opening the CLI. Later launches reuse the stored catalogue. Type `exit` or `quit` to close the CLI. This stage requires no model API key.
+Compose starts PostgreSQL and waits for it to be ready. On a fresh database, ListingLens initializes the catalogue and reports the import result before opening the CLI. Later launches reuse the stored catalogue.
 
-To initialize or reuse the catalogue without opening an interactive session, run `docker compose run --build --rm app --init-catalogue`.
+Try `Szukam mieszkania w Warszawie z czerwca 2024 do 700 000 zł. Balkon jest mile widziany.` The agent asks about missing or ambiguous criteria and shows the scope, hard requirements, preferences and result limit. Describe a correction or type `confirm` to save the draft as the confirmed criteria for this session. Type `exit` or `quit` to close the CLI.
+
+For Ollama, set `LISTINGLENS_MODEL_PROVIDER=ollama`, `LISTINGLENS_MODEL` to a pulled model that supports function calling, and `OLLAMA_BASE_URL` to the server's URL ending in `/v1`. The Compose default is `http://host.docker.internal:11434/v1` for Docker Desktop. Use a URL reachable from the container for other setups. On a direct host run, export the same model variables in the shell and use `http://localhost:11434/v1` for an Ollama server on that host.
+
+Run `docker compose run --build --rm app --init-catalogue` to initialize or reuse the catalogue without model credentials.
 
 PostgreSQL stores its data in the named `postgres_data` volume. `docker compose down` stops and removes the containers while preserving the volume. The PostgreSQL image uses database credentials from `.env` when initializing a new volume. Changing those values later does not modify an existing database or its credentials.
 
@@ -52,4 +56,4 @@ Source row counts across all 11 snapshots by city label
 
 The source ID identifies an offer and can recur across months. An offer ID does not by itself identify a property independently of the offer. The most frequently missing fields are condition (146,307), building material (77,382), property type (42,261), floor (34,594), and build year (32,216). Elevator is missing in 9,702 rows. Each amenity column contains only `yes`, `no`, or an empty value.
 
-The data contains historical asking prices and does not establish current availability. The first planned search demo focuses on Warsaw. Later stages will add search, comparison and a conversational CLI using a language model. Pydantic AI and Langfuse are planned for agent orchestration and evaluation.
+The data contains historical asking prices and does not establish current availability. The first planned search demo focuses on Warsaw. The proposal agent uses Pydantic AI. Search, comparison and Langfuse evaluation are planned for later stages.
