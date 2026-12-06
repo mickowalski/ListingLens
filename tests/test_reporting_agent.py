@@ -7,7 +7,7 @@ from io import StringIO
 from unittest.mock import patch
 
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelResponse, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
 from listinglens.analysis_agent import create_analysis_agent
@@ -123,7 +123,7 @@ class ReportingAgentTests(unittest.TestCase):
         self.assertIn("recorded value no", lines[1])
         self.assertIn("recorded value 640,000 PLN", lines[2])
         self.assertIn("lower asking price (640,000 vs 685,000 PLN) and a smaller area (48 vs 56 m²)", lines[3])
-        self.assertIn("Scenario 1: #3 enters the shortlist", lines[4])
+        self.assertIn("Scenario 1: New offer on the shortlist (warszawa · 715,000 PLN · 60 m² · 3 rooms)", lines[4])
         self.assertEqual(lines[5], "Scenario 2: Match count changes by +4, from 10 to 14.")
 
     def test_rejects_mismatched_facts_and_sections(self):
@@ -146,13 +146,14 @@ class ReportingAgentTests(unittest.TestCase):
         table = render_report(evidence)
         self.assertIn("Historical listings · 2024-06 · warszawa", table)
         self.assertIn("Asking price (PLN)", table)
-        first_row = next(line for line in table.splitlines() if line.startswith("#1"))
-        second_row = next(line for line in table.splitlines() if line.startswith("#2"))
+        first_row = next(line for line in table.splitlines() if "| offer-1 " in line)
+        second_row = next(line for line in table.splitlines() if "| offer-2 " in line)
         self.assertIn("unknown", first_row)
         self.assertIn("| no", second_row)
         self.assertIn("+2 (10 → 12)", table)
         self.assertIn("+4 (10 → 14)", table)
-        self.assertIn("Added to shortlist: #4", table)
+        self.assertIn("Added to shortlist (1)\n  - warszawa · 610,000 PLN · 54 m² · 2 rooms", table)
+        self.assertNotRegex(table, r"#\d+")
         self.assertIn("Removed requirement: has parking space = true", table)
         notes = ReportNotes.model_validate({"notes": [preference_note()]})
         with self.assertRaisesRegex(ValueError, "unavailable"):
@@ -169,17 +170,110 @@ class ReportingAgentTests(unittest.TestCase):
         report = render_report(evidence)
         self.assertIn("Shortlist order changed.", report)
         self.assertIn("Shortlist unchanged.", report)
-        self.assertIn("Removed from shortlist: #1, #2", report)
+        self.assertIn("Removed from shortlist (2)\n  - warszawa · 640,000 PLN · 48 m² · 2 rooms", report)
         self.assertIn("No matching listings.", report)
         notes = ReportNotes.model_validate({"notes": [{
             "kind": "scenario", "section": 3, "change": "removed", "observation_id": 2
         }]})
-        self.assertIn("#2 leaves the shortlist", render_explanations(evidence, notes)[0])
+        self.assertIn("Offer removed from the shortlist (warszawa · 685,000 PLN · 56 m² · 3 rooms)",
+                      render_explanations(evidence, notes)[0])
 
     def test_cli_keeps_results_and_continues_after_reporting_failures(self):
         for failure in (TimeoutError(), ModelHTTPError(503, "test", "private error detail"), None):
             with self.subTest(failure=failure):
                 self._exercise_cli(failure)
+
+    def test_cli_renders_polish_reports_with_grounded_offer_details(self):
+        proposal = call("propose_criteria", report_language="pl", **CRITERIA.model_dump(mode="json"))
+        analyses = iter([
+            ModelResponse(parts=[call("search_confirmed"), call("compare_scenario", budget_delta_pln=50000)]),
+            ModelResponse(parts=[call("finish_analysis", report_language="pl")]),
+        ])
+
+        def report(messages, info):
+            data = json.loads(info.instructions.split("Computed report evidence\n", 1)[1])
+            notes = [
+                preference_note(),
+                {"kind": "tradeoff", "section": 0, "observation_id": 1, "compared_to_id": 2,
+                 "advantage": "price_pln", "drawback": "square_meters"},
+            ]
+            if data["scenarios"]:
+                notes.append({"kind": "scenario", "section": 1, "change": "added", "observation_id": 3})
+            return ModelResponse(parts=[call("report_highlights", notes=notes)])
+
+        agent = create_proposal_agent(FunctionModel(lambda messages, info: ModelResponse(parts=[proposal])))
+        analyse = create_analysis_agent(FunctionModel(lambda messages, info: next(analyses)))
+        reporter = create_reporting_agent(FunctionModel(report))
+        output = StringIO()
+        inputs = ["Szukam mieszkania w Warszawie z czerwca 2024", "confirm", "Porównaj wyższy budżet", "wyjdź"]
+        with patch("builtins.input", side_effect=inputs), redirect_stdout(output):
+            run_proposal_session(agent, OPTIONS, AnalysisSession(run=analyse.run_sync, search=search_result), reporter)
+
+        transcript, heading, final_report = output.getvalue().partition("\nRaport końcowy\n")
+        self.assertTrue(heading)
+        self.assertEqual(transcript.count("Oferty archiwalne"), 3)
+        self.assertIn("Zatwierdzono kryteria", transcript)
+        self.assertIn("Cena ofertowa (PLN)", final_report)
+        self.assertIn("brak danych", final_report)
+        self.assertIn("niższą cenę (640 000 wobec 685 000 PLN) i mniejszą powierzchnię (48 wobec 56 m²)", final_report)
+        self.assertIn("Wariant 1: Nowa oferta na liście (warszawa · 715 000 PLN · 60 m² · 3 pok.)", final_report)
+        self.assertNotRegex(final_report, r"#\d+|Historical listings|Report highlights")
+
+    def test_new_scenario_clears_report_criteria_and_model_history(self):
+        for confirm_new_search in (False, True):
+            with self.subTest(confirm_new_search=confirm_new_search):
+                second_criteria = WITH_OPTIONAL_PARKING.criteria
+                first, second = "First search", "Drugie wyszukiwanie"
+                revision = "Change the first search permanently"
+                prompts = []
+                searched = []
+                proposals = iter((CRITERIA, WITH_BUDGET.criteria, second_criteria))
+                analyses = iter([
+                    ModelResponse(parts=[call("compare_scenario", budget_delta_pln=50000)]),
+                    ModelResponse(parts=[call("finish_analysis")]),
+                    ModelResponse(parts=[call("revise_baseline", request=revision)]),
+                ])
+
+                def propose(messages, info):
+                    prompts.append([
+                        part.content
+                        for message in messages for part in message.parts
+                        if isinstance(part, UserPromptPart)
+                    ])
+                    if prompts[-1][-1] == second:
+                        self.assertNotIn("buyer's confirmed criteria", info.instructions)
+                    return ModelResponse(parts=[call("propose_criteria", **next(proposals).model_dump(mode="json"))])
+
+                def search(criteria):
+                    searched.append(criteria)
+                    return search_result(criteria)
+
+                inputs = [first, "confirm", "Compare a higher budget", revision, "nowy scenariusz", "confirm"]
+                if confirm_new_search:
+                    inputs.extend((second, "potwierdź"))
+                inputs.append(EOFError())
+                output = StringIO()
+                agent = create_proposal_agent(FunctionModel(propose))
+                analyse = create_analysis_agent(FunctionModel(lambda messages, info: next(analyses)))
+                with patch("builtins.input", side_effect=inputs), redirect_stdout(output):
+                    run_proposal_session(agent, OPTIONS, AnalysisSession(run=analyse.run_sync, search=search))
+
+                _, reset, new_scenario = output.getvalue().partition("Rozpoczęto nowy scenariusz.")
+                self.assertTrue(reset)
+                self.assertIn("Brak propozycji do zatwierdzenia.", new_scenario)
+                self.assertNotIn("715,000", new_scenario)
+                self.assertNotIn("715 000", new_scenario)
+                self.assertNotIn("Wariant 1", new_scenario)
+                self.assertNotIn("Scenario 1", new_scenario)
+                if confirm_new_search:
+                    self.assertEqual(prompts[-1], [second])
+                    self.assertEqual(searched, [CRITERIA, WITH_BUDGET.criteria, second_criteria])
+                    self.assertEqual(new_scenario.count("Raport końcowy"), 1)
+                    self.assertIn("610 000", new_scenario.partition("Raport końcowy")[2])
+                else:
+                    self.assertEqual(searched, [CRITERIA, WITH_BUDGET.criteria])
+                    self.assertNotIn("Raport końcowy", new_scenario)
+                    self.assertTrue(new_scenario.endswith("Brak zatwierdzonego wyszukiwania do podsumowania.\n"))
 
     def _exercise_cli(self, failure):
         searches = []
@@ -237,7 +331,7 @@ class ReportingAgentTests(unittest.TestCase):
         self.assertEqual(transcript.count("Historical listings"), 3)
         self.assertEqual(final_report.count("Historical listings"), 2)
         self.assertNotIn("#999", transcript)
-        self.assertIn("Scenario 2: #4 enters the shortlist", final_report)
+        self.assertIn("Scenario 2: New offer on the shortlist (warszawa · 610,000 PLN · 54 m² · 2 rooms)", final_report)
         self.assertTrue(transcript.endswith(final_report))
         self.assertEqual(errors.getvalue().count("Report explanations are unavailable."), 1)
         self.assertNotIn("private error detail", errors.getvalue())

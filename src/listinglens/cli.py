@@ -5,6 +5,7 @@ import csv
 import os
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import psycopg
@@ -20,7 +21,7 @@ from listinglens.catalogue.search import SearchResult, search_catalogue
 from listinglens.models import ModelConfigurationError, configured_model
 from listinglens.preferences import SearchCriteria, SearchOptions, get_search_options
 from listinglens.proposal_agent import Clarification, Proposal, create_proposal_agent
-from listinglens.reporting import ReportEvidence, format_criterion, format_sort_order, render_report
+from listinglens.reporting import ReportEvidence, ReportLanguage, format_criterion, format_sort_order, localize, render_report
 from listinglens.reporting_agent import ReportNotes, create_reporting_agent, render_explanations
 
 
@@ -33,20 +34,30 @@ class AnalysisSession(BaseModel):
     search: Callable[[SearchCriteria], SearchResult]
 
 
-def _show_proposal(criteria: SearchCriteria) -> None:
-    print("\nProposed search criteria")
-    print(f"Observation month  {criteria.observation_month:%Y-%m}")
-    cities = ", ".join(criteria.cities) if criteria.cities is not None else "all covered cities"
-    print(f"Cities  {cities}")
-    for label, criteria_group in (("Hard requirements", criteria.hard_requirements), ("Preferences", criteria.preferences)):
+def _show_proposal(criteria: SearchCriteria, language: ReportLanguage) -> None:
+    tr = partial(localize, language)
+    print(f"\n{tr('Proposed search criteria', 'Proponowane kryteria wyszukiwania')}")
+    print(f"{tr('Observation month', 'Miesiąc obserwacji')}  {criteria.observation_month:%Y-%m}")
+    cities = (
+        ", ".join(criteria.cities) if criteria.cities is not None
+        else tr("all covered cities", "wszystkie miasta w katalogu")
+    )
+    print(f"{tr('Cities', 'Miasta')}  {cities}")
+    for label, criteria_group in (
+        (tr("Hard requirements", "Wymagania"), criteria.hard_requirements),
+        (tr("Preferences", "Preferencje"), criteria.preferences),
+    ):
         print(label)
         for criterion in criteria_group:
-            print(f"  - {format_criterion(criterion)}")
+            print(f"  - {format_criterion(criterion, language)}")
         if not criteria_group:
-            print("  None")
-    print(f"Sort order  {format_sort_order(criteria.sort)}")
-    print(f"Result limit  {criteria.limit}")
-    print("Type 'confirm' to accept these criteria or describe a correction.")
+            print(f"  {tr('None', 'Brak')}")
+    print(f"{tr('Sort order', 'Kolejność sortowania')}  {format_sort_order(criteria.sort, language)}")
+    print(f"{tr('Result limit', 'Limit wyników')}  {criteria.limit}")
+    print(tr(
+        "Type 'confirm' to accept these criteria or describe a correction.",
+        "Wpisz „potwierdź”, aby przyjąć kryteria, lub opisz, co zmienić.",
+    ))
 
 
 def _report_highlights(evidence: ReportEvidence, reporter: Agent[ReportEvidence, ReportNotes] | None) -> str:
@@ -62,12 +73,16 @@ def _report_highlights(evidence: ReportEvidence, reporter: Agent[ReportEvidence,
             timeout=15,
         )
     except (AgentRunError, TimeoutError):
-        print("Report explanations are unavailable.", file=sys.stderr)
+        print(
+            localize(evidence.language, "Report explanations are unavailable.", "Objaśnienia do raportu są niedostępne."),
+            file=sys.stderr,
+        )
         return ""
     lines = render_explanations(evidence, report.output)
     if not lines:
         return ""
-    return "\n".join(("Report highlights", *(f"  - {line}" for line in lines)))
+    heading = localize(evidence.language, "Report highlights", "Najważniejsze wnioski")
+    return "\n".join((heading, *(f"  - {line}" for line in lines)))
 
 
 def run_proposal_session(
@@ -77,23 +92,25 @@ def run_proposal_session(
     reporter: Agent[ReportEvidence, ReportNotes] | None = None,
 ) -> None:
     print("Welcome to ListingLens. Describe the apartment you want to find in the historical catalogue.")
-    print("Type 'exit' to quit.")
+    print("Type 'new scenario' or 'nowy scenariusz' to start over. Type 'exit' or 'wyjdź' to quit.")
     history: list[ModelMessage] = []
     analysis_history: list[ModelMessage] = []
     baseline: SearchResult | None = None
     pending: SearchCriteria | None = None
     confirmed: SearchCriteria | None = None
     revising = False
-    last_report: str | None = None
+    language: ReportLanguage = "en"
+    last_report: tuple[ReportLanguage, str] | None = None
 
     def show_report(evidence: ReportEvidence) -> None:
         nonlocal last_report
-        last_report = render_report(evidence)
-        print(last_report, flush=True)
+        report = render_report(evidence)
+        last_report = (evidence.language, report)
+        print(report, flush=True)
         highlights = _report_highlights(evidence, reporter)
         if highlights:
             print(f"\n{highlights}")
-            last_report = f"{last_report}\n\n{highlights}"
+            last_report = (evidence.language, f"{report}\n\n{highlights}")
 
     while True:
         try:
@@ -102,28 +119,49 @@ def run_proposal_session(
             print()
             break
         command = message.casefold()
-        if command in {"exit", "quit"}:
+        if command in {"exit", "quit", "wyjdź", "wyjdz", "zakończ", "zakoncz"}:
             break
         if not message:
+            continue
+        if command in {"new scenario", "nowy scenariusz", "reset"}:
+            history.clear()
+            analysis_history.clear()
+            baseline, pending, confirmed, last_report = None, None, None, None
+            revising = False
+            if command != "reset":
+                language = "pl" if command == "nowy scenariusz" else "en"
+            print(localize(
+                language,
+                "New scenario started. Describe the apartment you want to find.",
+                "Rozpoczęto nowy scenariusz. Opisz, jakiego mieszkania szukasz.",
+            ))
             continue
         if revising and command in {"cancel", "anuluj"}:
             pending, revising = None, False
             history = []
-            print("Revision cancelled. The confirmed criteria are active.")
+            print(localize(
+                language,
+                "Revision cancelled. The confirmed criteria are active.",
+                "Anulowano zmianę. Obowiązują zatwierdzone kryteria.",
+            ))
             continue
         try:
             if command in {"confirm", "potwierdź", "potwierdz"}:
                 if pending is None:
-                    print("There is no proposal ready to confirm.")
+                    print(localize(language, "There is no proposal ready to confirm.", "Brak propozycji do zatwierdzenia."))
                     continue
                 if analysis is not None:
                     baseline = analysis.search(pending)
                     analysis_history.clear()
                     history.clear()
                 confirmed, pending, revising = pending, None, False
-                print("Criteria confirmed for this session. Describe a change to revise them.")
+                print(localize(
+                    language,
+                    "Criteria confirmed for this session. Describe a change to revise them.",
+                    "Zatwierdzono kryteria. Opisz, jeśli chcesz je zmienić.",
+                ))
                 if baseline is not None:
-                    show_report(ReportEvidence(baseline))
+                    show_report(ReportEvidence(baseline, language=language))
                 continue
 
             if analysis is not None and baseline is not None and not revising:
@@ -132,23 +170,25 @@ def run_proposal_session(
                     message,
                     deps=deps,
                     message_history=analysis_history,
+                    instructions=f"Current report language: {language}.",
                     usage_limits=UsageLimits(request_limit=8, tool_calls_limit=6),
                     timeout=45,
                 )
                 analysis_history = follow_up.all_messages()
+                language = follow_up.output.report_language or language
                 if isinstance(follow_up.output, Clarification):
                     print(follow_up.output.question)
                     continue
                 if not isinstance(follow_up.output, ReviseBaseline):
-                    show_report(ReportEvidence(deps.baseline, tuple(deps.comparisons), deps.show_baseline))
+                    show_report(ReportEvidence(deps.baseline, tuple(deps.comparisons), deps.show_baseline, language))
                     continue
                 revising = True
                 message = follow_up.output.request
 
             pending = None
-            instructions = None
+            instructions = f"Current report language: {language}."
             if confirmed is not None:
-                instructions = f"The buyer's confirmed criteria for this session\n{confirmed.model_dump_json()}"
+                instructions += f"\nThe buyer's confirmed criteria for this session\n{confirmed.model_dump_json()}"
             result = agent.run_sync(message, deps=options, message_history=history, instructions=instructions, timeout=45)
         except KeyboardInterrupt:
             print()
@@ -173,18 +213,25 @@ def run_proposal_session(
             continue
 
         history = result.all_messages()
+        language = result.output.report_language or language
         if isinstance(result.output, Clarification):
             print(result.output.question)
         else:
-            pending = result.output
-            _show_proposal(pending)
+            pending = SearchCriteria.model_validate(result.output.model_dump())
+            _show_proposal(pending, language)
             if revising:
-                print("Type 'cancel' to return to the confirmed search.")
+                print(localize(
+                    language,
+                    "Type 'cancel' to return to the confirmed search.",
+                    "Wpisz „anuluj”, aby wrócić do zatwierdzonego wyszukiwania.",
+                ))
 
     if last_report is not None:
-        print(f"\nFinal report\n{last_report}", flush=True)
+        report_language, report = last_report
+        heading = localize(report_language, "Final report", "Raport końcowy")
+        print(f"\n{heading}\n{report}", flush=True)
     elif analysis is not None:
-        print("No confirmed search to report.")
+        print(localize(language, "No confirmed search to report.", "Brak zatwierdzonego wyszukiwania do podsumowania."))
 
 
 def main() -> int:

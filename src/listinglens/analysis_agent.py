@@ -20,10 +20,14 @@ from listinglens.preferences import (
     validate_search_criteria,
 )
 from listinglens.proposal_agent import Clarification
+from listinglens.reporting import ReportLanguage
 
 
 INSTRUCTIONS = """
 Help the buyer explore their confirmed search. Use their language when asking a question.
+Set report_language to "pl" for a message written in Polish and "en" for a message written in English.
+If the buyer names a supported report language, use that language. Keep the current report language
+if the latest reply is ambiguous about the language.
 
 Before acting on a requested criteria change, determine whether the buyer wants to compare a one-off
 variant or update their confirmed criteria for the rest of the session. A bare request such as
@@ -35,12 +39,13 @@ Also ask for clarification before using tools if the requested edit itself is am
 
 Call search_confirmed when the buyer wants the confirmed shortlist again. For an explicit hypothetical
 request, call compare_scenario for each variant, then finish_analysis to display the tool results.
+Include only comparisons the buyer requests in the current turn. Use earlier turns to interpret it.
 Each variant is relative to the same confirmed baseline. Carry forward earlier hypothetical edits only
 when the buyer asks to build on that variant. Preserve the month, cities, and limit in all comparisons.
 
 Use revise_baseline when the buyer explicitly wants to update the confirmed search for the rest of
 the session or requests a new search scope. Send the preferences agent a standalone description of
-the requested edits. The buyer will review and confirm the draft.
+the requested edits in the buyer's language. The buyer will review and confirm the draft.
 
 Change only criteria the buyer explicitly asks to change. To remove an existing criterion, pass the
 exact criterion from the confirmed baseline. To replace it, remove it and add the new criterion.
@@ -84,6 +89,8 @@ class AnalysisComplete(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    report_language: ReportLanguage | None = None
+
 
 class ReviseBaseline(BaseModel):
     """Send an explicit request for a new baseline to the preferences agent."""
@@ -91,6 +98,7 @@ class ReviseBaseline(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     request: str = Field(min_length=1, max_length=1200)
+    report_language: ReportLanguage | None = None
 
 
 type AnalysisOutput = AnalysisComplete | Clarification | ReviseBaseline

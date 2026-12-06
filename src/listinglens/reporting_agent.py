@@ -10,7 +10,16 @@ from pydantic_ai.models import Model
 
 from listinglens.catalogue.search import Listing, SearchResult
 from listinglens.preferences import SEARCH_FIELDS, FilterValue, Operator
-from listinglens.reporting import ReportEvidence, criterion_changes, format_criterion, format_value
+from listinglens.reporting import (
+    ReportEvidence,
+    ReportLanguage,
+    criterion_changes,
+    format_criterion,
+    format_listing,
+    format_scenario,
+    format_value,
+    localize,
+)
 
 
 INSTRUCTIONS = """
@@ -21,7 +30,8 @@ For criterion notes, use zero-based indexes within the section's requirements or
 For trade-offs, compare two offers from the same section. The first offer must be better on the
 advantage field and worse on the drawback field. Lower prices and higher area or room counts
 qualify as advantages. Skip comparisons with unknown values. Prefer highlights tied to the buyer's
-criteria, including unmet or unknown preferences when they matter. For scenario notes, include an
+criteria, including unmet or unknown preferences when they matter. Prefer meaningful differences
+in price, area, rooms or amenities over facts already obvious from the table. For scenario notes, include an
 observation ID only for additions or removals. Keep highlights to what the evidence supports.
 Return an empty notes list when there is nothing useful to highlight.
 """
@@ -29,10 +39,14 @@ Return an empty notes list when there is nothing useful to highlight.
 _LISTINGS_PER_SECTION = 10
 type TradeoffField = Literal["price_pln", "price_per_square_meter_pln", "square_meters", "rooms"]
 _TRADEOFF_FIELDS = {
-    "price_pln": ("a lower asking price", "a higher asking price", "PLN", True),
-    "price_per_square_meter_pln": ("a lower price per square metre", "a higher price per square metre", "PLN/m²", True),
-    "square_meters": ("a smaller area", "a larger area", "m²", False),
-    "rooms": ("fewer rooms", "more rooms", "rooms", False),
+    "price_pln": (("a lower asking price", "niższą cenę"), ("a higher asking price", "wyższą cenę"), "PLN", True),
+    "price_per_square_meter_pln": (
+        ("a lower price per square metre", "niższą cenę za m²"),
+        ("a higher price per square metre", "wyższą cenę za m²"),
+        "PLN/m²", True,
+    ),
+    "square_meters": (("a smaller area", "mniejszą powierzchnię"), ("a larger area", "większą powierzchnię"), "m²", False),
+    "rooms": (("fewer rooms", "mniej pokoi"), ("more rooms", "więcej pokoi"), "", False),
 }
 _REQUIREMENT_OPERATORS = {Operator.EQ: eq, Operator.MIN: ge, Operator.MAX: le}
 
@@ -115,7 +129,7 @@ def _listing_value(listing: Listing, field: str) -> FilterValue | None:
     return listing.fields.get(field)
 
 
-def _render_criterion(note: CriterionNote, listing: Listing, result: SearchResult) -> str:
+def _render_criterion(note: CriterionNote, listing: Listing, result: SearchResult, language: ReportLanguage) -> str:
     criteria = result.criteria.hard_requirements if note.group == "requirement" else result.criteria.preferences
     if note.criterion_index >= len(criteria):
         raise ValueError("The criterion index is outside the chosen group in this section.")
@@ -131,55 +145,81 @@ def _render_criterion(note: CriterionNote, listing: Listing, result: SearchResul
         if note.outcome != expected or (value is None) != (match is None):
             raise ValueError("The preference outcome differs from the listing evidence.")
 
-    label = format_criterion(criterion)
+    offer = format_listing(listing, language)
+    label = format_criterion(criterion, language)
     if value is None:
-        return f"#{listing.observation_id} has unknown data for the preference {label}."
+        return localize(
+            language,
+            f"The offer ({offer}) has unknown data for the preference {label}.",
+            f"W ofercie ({offer}) brakuje danych potrzebnych do oceny preferencji „{label}”.",
+        )
     unit = SEARCH_FIELDS[criterion.field].unit
-    value_label = f"{format_value(value)}{f' {unit}' if unit else ''}"
-    verb = "meets" if match else "does not meet"
-    return f"#{listing.observation_id} {verb} the {note.group} {label} (recorded value {value_label})."
+    value_label = f"{format_value(value, language)}{f' {unit}' if unit else ''}"
+    verb = localize(language, "meets", "spełnia") if match else localize(language, "does not meet", "nie spełnia")
+    polish_group = {"requirement": ("wymaganie", "wymagania"), "preference": ("preferencję", "preferencji")}
+    group = polish_group[note.group][0 if match else 1]
+    return localize(
+        language,
+        f"The offer ({offer}) {verb} the {note.group} {label} (recorded value {value_label}).",
+        f"Oferta ({offer}) {verb} {group} „{label}” (wartość w katalogu: {value_label}).",
+    )
 
 
-def _render_tradeoff(note: TradeoffNote, first: Listing, second: Listing) -> str:
+def _render_tradeoff(note: TradeoffNote, first: Listing, second: Listing, language: ReportLanguage) -> str:
     differences = []
     for field, advantage in ((note.advantage, True), (note.drawback, False)):
-        lower_label, higher_label, unit, lower_is_better = _TRADEOFF_FIELDS[field]
+        lower_labels, higher_labels, unit, lower_is_better = _TRADEOFF_FIELDS[field]
         lower = lower_is_better == advantage
         left, right = _listing_value(first, field), _listing_value(second, field)
         if left is None or right is None or not (left < right if lower else left > right):
             raise ValueError("The direction of the trade-off is unsupported by the listing values.")
-        label = lower_label if lower else higher_label
-        differences.append(f"{label} ({format_value(left)} vs {format_value(right)} {unit})")
-    return f"#{first.observation_id} has {' and '.join(differences)} compared with #{second.observation_id}."
+        label = localize(language, *(lower_labels if lower else higher_labels))
+        versus = localize(language, "vs", "wobec")
+        values = f"{format_value(left, language)} {versus} {format_value(right, language)}"
+        differences.append(f"{label} ({values}{f' {unit}' if unit else ''})")
+    first_offer, second_offer = format_listing(first, language), format_listing(second, language)
+    return localize(
+        language,
+        f"The offer ({first_offer}) has {differences[0]} and {differences[1]} compared with the offer ({second_offer}).",
+        f"Oferta ({first_offer}) ma {differences[0]} i {differences[1]} w porównaniu z ofertą ({second_offer}).",
+    )
 
 
 def _render_scenario(note: ScenarioNote, evidence: ReportEvidence) -> str:
+    language = evidence.language
     if not 1 <= note.section <= len(evidence.comparisons):
         raise ValueError("A scenario note must refer to a scenario in this report.")
     comparison = evidence.comparisons[note.section - 1]
     if note.change in {"added", "removed"}:
         listings = comparison.added if note.change == "added" else comparison.removed
-        if all(listing.observation_id != note.observation_id for listing in listings):
+        listing = next((listing for listing in listings if listing.observation_id == note.observation_id), None)
+        if listing is None:
             raise ValueError("The observation ID is absent from the specified shortlist change.")
-        direction = "enters" if note.change == "added" else "leaves"
-        return f"#{note.observation_id} {direction} the shortlist compared with the confirmed search."
+        offer = format_listing(listing, language)
+        if note.change == "added":
+            return localize(language, f"New offer on the shortlist ({offer}).", f"Nowa oferta na liście ({offer}).")
+        return localize(language, f"Offer removed from the shortlist ({offer}).", f"Oferta wypada z listy ({offer}).")
 
     if note.observation_id is not None:
         raise ValueError("Only added or removed notes may cite an observation ID.")
     if note.change == "match_count":
-        return (
-            f"Match count changes by {comparison.match_delta:+d}, from "
-            f"{comparison.baseline.match_count} to {comparison.scenario.match_count}."
+        previous, current = comparison.baseline.match_count, comparison.scenario.match_count
+        delta = comparison.match_delta
+        return localize(
+            language,
+            f"Match count changes by {delta:+d}, from {previous} to {current}.",
+            f"Liczba pasujących ofert zmienia się o {delta:+d}, z {previous} na {current}.",
         )
     if note.change == "reordered" and comparison.shortlist_changed and not (comparison.added or comparison.removed):
-        return "The same offers appear in a different order."
+        return localize(language, "The same offers appear in a different order.", "Te same oferty są w innej kolejności.")
     if note.change == "unchanged" and not comparison.shortlist_changed:
-        return "The shortlist stays the same, including its order."
+        return localize(language, "The shortlist stays the same, including its order.", "Lista ofert i ich kolejność są bez zmian.")
     raise ValueError("The stated shortlist change differs from the computed comparison.")
 
 
 def render_explanations(evidence: ReportEvidence, report: ReportNotes) -> tuple[str, ...]:
     """Resolve every reference and return the validated text for each note."""
+    language = evidence.language
     sections = evidence.sections()
     listings = {
         section: {listing.observation_id: listing for listing in result.shortlist[:_LISTINGS_PER_SECTION]}
@@ -195,13 +235,15 @@ def render_explanations(evidence: ReportEvidence, report: ReportNotes) -> tuple[
             if listing is None:
                 raise ValueError("The observation ID is unavailable in the specified section.")
             if isinstance(note, CriterionNote):
-                line = _render_criterion(note, listing, sections[note.section])
+                line = _render_criterion(note, listing, sections[note.section], language)
             else:
                 other = shortlist.get(note.compared_to_id)
                 if other is None:
                     raise ValueError("Both observations in a trade-off must be available in the same section.")
-                line = _render_tradeoff(note, listing, other)
-        label = f"Scenario {note.section}" if note.section else "Confirmed search"
+                line = _render_tradeoff(note, listing, other, language)
+        label = format_scenario(note.section, language) if note.section else localize(
+            language, "Confirmed search", "Zatwierdzone wyszukiwanie",
+        )
         lines.append(f"{label}: {line}")
     if len(set(lines)) != len(lines):
         raise ValueError("Each highlight must be distinct.")

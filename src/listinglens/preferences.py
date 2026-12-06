@@ -233,7 +233,7 @@ def _city_key(city: str) -> str:
     return city.strip().casefold().translate(_POLISH_DIACRITICS)
 
 
-def validate_search_criteria(criteria: SearchCriteria, options: SearchOptions) -> SearchCriteria:
+def validate_search_criteria[CriteriaT: SearchCriteria](criteria: CriteriaT, options: SearchOptions) -> CriteriaT:
     """Check a typed proposal against catalogue coverage and return canonical city labels."""
     month = criteria.observation_month.isoformat()
     cities_by_month = options["cities_by_month"]
