@@ -16,10 +16,12 @@ from pydantic_ai.messages import ModelMessage
 
 from listinglens.analysis_agent import AnalysisDependencies, AnalysisOutput, ReviseBaseline, create_analysis_agent
 from listinglens.catalogue import initialize_catalogue
-from listinglens.catalogue.search import ScenarioComparison, SearchResult, search_catalogue
+from listinglens.catalogue.search import SearchResult, search_catalogue
 from listinglens.models import ModelConfigurationError, configured_model
-from listinglens.preferences import Criterion, Operator, SearchCriteria, SearchOptions, get_search_options
+from listinglens.preferences import SearchCriteria, SearchOptions, get_search_options
 from listinglens.proposal_agent import Clarification, Proposal, create_proposal_agent
+from listinglens.reporting import ReportEvidence, format_criterion, render_report
+from listinglens.reporting_agent import ReportNotes, create_reporting_agent, render_explanations
 
 
 class AnalysisSession(BaseModel):
@@ -31,15 +33,7 @@ class AnalysisSession(BaseModel):
     history: list[ModelMessage] = Field(default_factory=list)
 
 
-def _format_criterion(criterion: Criterion, options: SearchOptions) -> str:
-    label = criterion.field.removesuffix("_pln").removesuffix("_km").replace("_", " ")
-    operator = {Operator.EQ: "=", Operator.MIN: "≥", Operator.MAX: "≤"}[criterion.operator]
-    value = str(criterion.value).lower() if isinstance(criterion.value, bool) else str(criterion.value)
-    unit = options["fields"][criterion.field]["unit"]
-    return f"{label} {operator} {value}{f' {unit}' if unit else ''}"
-
-
-def _show_proposal(criteria: SearchCriteria, options: SearchOptions) -> None:
+def _show_proposal(criteria: SearchCriteria) -> None:
     print("\nProposed search criteria")
     print(f"Observation month  {criteria.observation_month:%Y-%m}")
     cities = ", ".join(criteria.cities) if criteria.cities is not None else "all covered cities"
@@ -47,81 +41,39 @@ def _show_proposal(criteria: SearchCriteria, options: SearchOptions) -> None:
     for label, criteria_group in (("Hard requirements", criteria.hard_requirements), ("Preferences", criteria.preferences)):
         print(label)
         for criterion in criteria_group:
-            print(f"  - {_format_criterion(criterion, options)}")
+            print(f"  - {format_criterion(criterion)}")
         if not criteria_group:
             print("  None")
     print(f"Result limit  {criteria.limit}")
     print("Type 'confirm' to accept these criteria or describe a correction.")
 
 
-def _show_search(
-    result: SearchResult, options: SearchOptions, evidence_fields: tuple[str, ...] = ()
-) -> None:
-    criteria = result.criteria
-    cities = ", ".join(criteria.cities) if criteria.cities is not None else "all covered cities"
-    print(f"Historical listings · {criteria.observation_month:%Y-%m} · {cities}")
-    print(f"Matches: {result.match_count} · Showing: {len(result.shortlist)}")
-    if not result.shortlist:
-        print("No matching listings.")
-        return
-
-    criteria_fields = (criterion.field for criterion in (*criteria.hard_requirements, *criteria.preferences))
-    fields = tuple(dict.fromkeys((*criteria_fields, *evidence_fields)))
-    for listing in result.shortlist:
-        values = listing.fields
-        print(
-            f"  #{listing.observation_id} ({listing.source_listing_id}) · {listing.city} · "
-            f"{values['price_pln']:,} PLN · {values['square_meters']} m² · {values['rooms']} rooms · "
-            f"{listing.price_per_square_meter_pln} PLN/m²"
-        )
-        details = []
-        for name in fields:
-            if name in {"price_pln", "square_meters", "rooms"}:
-                continue
-            value = values[name]
-            label = name.removesuffix("_km").replace("_", " ")
-            unit = options["fields"][name]["unit"]
-            detail = "unknown" if value is None else str(value).lower() if isinstance(value, bool) else str(value)
-            details.append(f"{label}: {detail}{f' {unit}' if unit and value is not None else ''}")
-        if criteria.preferences:
-            details.append(f"preferences matched: {listing.preference_score}/{len(criteria.preferences)}")
-        if details:
-            print(f"    {' · '.join(details)}")
-
-
-def _show_comparison(comparison: ScenarioComparison, options: SearchOptions, number: int) -> None:
-    baseline = comparison.baseline.criteria
-    scenario = comparison.scenario.criteria
-    print(f"\nScenario {number}")
-    for label, previous, current in (
-        ("requirement", baseline.hard_requirements, scenario.hard_requirements),
-        ("preference", baseline.preferences, scenario.preferences),
+def _report_highlights(evidence: ReportEvidence, reporter: Agent[ReportEvidence, ReportNotes] | None) -> str:
+    if reporter is None or not (
+        evidence.baseline.shortlist or any(comparison.scenario.shortlist for comparison in evidence.comparisons)
     ):
-        for action, old, new in (("Removed", current, previous), ("Added", previous, current)):
-            for criterion in new:
-                if criterion not in old:
-                    print(f"{action} {label}: {_format_criterion(criterion, options)}")
-    if scenario == baseline:
-        print("Criteria unchanged.")
-    delta = comparison.match_delta
-    print(f"Matches compared with confirmed search: {delta:+d}")
-    if comparison.shortlist_changed:
-        added, removed = comparison.added, comparison.removed
-        for label, listings in (("Added to shortlist", added), ("Removed from shortlist", removed)):
-            if listings:
-                print(f"{label}: {', '.join(f'#{listing.observation_id}' for listing in listings)}")
-        if not added and not removed:
-            print("Shortlist order changed.")
-    else:
-        print("Shortlist unchanged.")
-    baseline_fields = tuple(criterion.field for criterion in (*baseline.hard_requirements, *baseline.preferences))
-    _show_search(comparison.scenario, options, evidence_fields=baseline_fields)
+        return ""
+    try:
+        report = reporter.run_sync(
+            "Select highlights from the computed report.",
+            deps=evidence,
+            usage_limits=UsageLimits(request_limit=2),
+            timeout=15,
+        )
+    except (AgentRunError, TimeoutError):
+        print("Report explanations are unavailable.", file=sys.stderr)
+        return ""
+    lines = render_explanations(evidence, report.output)
+    if not lines:
+        return ""
+    return "\n".join(("Report highlights", *(f"  - {line}" for line in lines)))
 
 
 def run_proposal_session(
     agent: Agent[SearchOptions, Proposal],
     options: SearchOptions,
     analysis: AnalysisSession | None = None,
+    reporter: Agent[ReportEvidence, ReportNotes] | None = None,
 ) -> None:
     print("Welcome to ListingLens. Describe the apartment you want to find in the historical catalogue.")
     print("Type 'exit' to quit.")
@@ -129,15 +81,26 @@ def run_proposal_session(
     pending: SearchCriteria | None = None
     confirmed: SearchCriteria | None = None
     revising = False
+    last_report: str | None = None
+
+    def show_report(evidence: ReportEvidence) -> None:
+        nonlocal last_report
+        last_report = render_report(evidence)
+        print(last_report, flush=True)
+        highlights = _report_highlights(evidence, reporter)
+        if highlights:
+            print(f"\n{highlights}")
+            last_report = f"{last_report}\n\n{highlights}"
+
     while True:
         try:
             message = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
-            return
+            break
         command = message.casefold()
         if command in {"exit", "quit"}:
-            return
+            break
         if not message:
             continue
         if revising and command in {"cancel", "anuluj"}:
@@ -157,7 +120,7 @@ def run_proposal_session(
                 confirmed, pending, revising = pending, None, False
                 print("Criteria confirmed for this session. Describe a change to revise them.")
                 if analysis is not None:
-                    _show_search(analysis.baseline, options)
+                    show_report(ReportEvidence(analysis.baseline))
                 continue
 
             if analysis is not None and analysis.baseline is not None and not revising:
@@ -174,10 +137,7 @@ def run_proposal_session(
                     print(follow_up.output.question)
                     continue
                 if not isinstance(follow_up.output, ReviseBaseline):
-                    if deps.show_baseline:
-                        _show_search(deps.baseline, options)
-                    for number, comparison in enumerate(deps.comparisons, start=1):
-                        _show_comparison(comparison, options, number)
+                    show_report(ReportEvidence(deps.baseline, tuple(deps.comparisons), deps.show_baseline))
                     continue
                 revising = True
                 message = follow_up.output.request
@@ -189,7 +149,7 @@ def run_proposal_session(
             result = agent.run_sync(message, deps=options, message_history=history, instructions=instructions, timeout=45)
         except KeyboardInterrupt:
             print()
-            return
+            break
         except psycopg.Error as error:
             print(f"Catalogue search failed ({type(error).__name__}). You can retry.", file=sys.stderr)
             continue
@@ -214,9 +174,14 @@ def run_proposal_session(
             print(result.output.question)
         else:
             pending = result.output
-            _show_proposal(pending, options)
+            _show_proposal(pending)
             if revising:
                 print("Type 'cancel' to return to the confirmed search.")
+
+    if last_report is not None:
+        print(f"\nFinal report\n{last_report}", flush=True)
+    elif analysis is not None:
+        print("No confirmed search to report.")
 
 
 def main() -> int:
@@ -278,7 +243,7 @@ def main() -> int:
         pydantic_ai.BANNER_ENABLED = False
         analysis_agent = create_analysis_agent(model)
         analysis = AnalysisSession(run=analysis_agent.run_sync, search=search)
-        run_proposal_session(create_proposal_agent(model), options, analysis)
+        run_proposal_session(create_proposal_agent(model), options, analysis, reporter=create_reporting_agent(model))
     return 0
 
 
