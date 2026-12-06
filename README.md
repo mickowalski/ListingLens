@@ -28,6 +28,22 @@ Run `docker compose run --build --rm app --init-catalogue` to initialize or reus
 
 PostgreSQL stores its data in the named `postgres_data` volume. `docker compose down` stops and removes the containers while preserving the volume. The PostgreSQL image uses database credentials from `.env` when initializing a new volume. Changing those values later does not modify an existing database or its credentials.
 
+## Run tests
+
+Start Docker and run the test suite with uv.
+
+```sh
+uv run --locked python -m unittest discover -s tests -v
+```
+
+Testcontainers starts one temporary PostgreSQL 18 container for the integration tests. Each test uses a separate database schema. Set `TEST_DATABASE_URL` to use an existing test database with permission to create schemas. The suite uses synthetic data and runs without model credentials.
+
+Run the agent tests on their own without Docker.
+
+```sh
+uv run --locked python -m unittest discover -s tests -p 'test_*_agent.py' -v
+```
+
 ## Historical catalogue
 
 The source is [Apartment Prices in Poland](https://www.kaggle.com/datasets/krzysztofjamroz/apartment-prices-in-poland), owned by Krzysztof Jamroz. The repository includes 11 monthly sales CSV files in `data/archive`, from `apartments_pl_2023_08.csv` through `apartments_pl_2024_06.csv`. Compose mounts this directory read-only at `/app/data/archive`. The importer also expects these filenames and does not import rental files. A copy of the Apache License 2.0 is included in [data/DATASET-LICENSE-Apache-2.0.txt](data/DATASET-LICENSE-Apache-2.0.txt). Retain applicable notices and identify modified files when redistributing the dataset.

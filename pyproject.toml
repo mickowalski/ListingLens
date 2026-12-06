@@ -16,5 +16,8 @@ dependencies = [
 [project.scripts]
 listinglens = "listinglens.cli:main"
 
+[dependency-groups]
+dev = ["testcontainers[postgres]>=4.15,<5"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/listinglens"]

@@ -53,12 +53,21 @@ class ConversionTests(unittest.TestCase):
                     _convert(name, "integer", value)
 
 
-@unittest.skipUnless(os.environ.get("TEST_DATABASE_URL"), "TEST_DATABASE_URL is not set")
 class ImportIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        database_url = os.environ.get("TEST_DATABASE_URL")
+        if not database_url:
+            from testcontainers.community.postgres import PostgresContainer
+
+            postgres = cls.enterClassContext(PostgresContainer("postgres:18", driver=None))
+            database_url = postgres.get_connection_url()
+        cls.database_url = database_url
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.path = Path(self.directory.name)
-        self.connection = psycopg.connect(os.environ["TEST_DATABASE_URL"])
+        self.connection = psycopg.connect(self.database_url)
         self.schema = "test_listinglens_" + uuid.uuid4().hex
         with self.connection.cursor() as cursor:
             cursor.execute(sql.SQL("CREATE SCHEMA {} ").format(sql.Identifier(self.schema)))
@@ -230,7 +239,7 @@ class ImportIntegrationTests(unittest.TestCase):
 
     def test_concurrent_initialization_imports_once(self):
         def initialize():
-            with psycopg.connect(os.environ["TEST_DATABASE_URL"]) as connection:
+            with psycopg.connect(self.database_url) as connection:
                 with connection.cursor() as cursor:
                     cursor.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(self.schema)))
                 connection.commit()
