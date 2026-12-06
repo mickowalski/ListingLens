@@ -1,6 +1,6 @@
 # System Design Document
 
-The current stage initializes a PostgreSQL catalogue from the bundled sales CSVs and opens a conversational CLI to clarify, propose and confirm search criteria. The search and comparison steps described below are planned for the MVP.
+ListingLens imports the bundled sales CSVs into PostgreSQL. The conversational CLI lets a buyer confirm search criteria, review a shortlist and compare hypothetical changes with the confirmed search.
 
 ## Problem and current process
 
@@ -10,98 +10,93 @@ Rules can filter prices and calculate differences. An LLM can interpret preferen
 
 ## Inputs and outputs
 
-- **Buyer request:** free text entered in a conversational command-line interface, one message at a time. Follow-up messages can change saved criteria.
-- **Prototype catalogue:** 11 monthly sales CSV files from the Kaggle Apartment Prices in Poland dataset, August 2023 to June 2024, containing 195,568 observations across 15 cities. The application imports this fixed dataset once per PostgreSQL database. The stored catalogue is the sole source of listing data for the MVP. The first search demo focuses on Warsaw.
-- **Criteria:** structured JSON containing the observation month, location, hard requirements and preferences. Correctness means it reflects the buyer's confirmed intent and contains valid values.
-- **Shortlist and scenario comparison:** a buyer-facing table and explanation with listing IDs, source month, prices, matching features and missing information. Correctness means every displayed value matches the catalogue, all hard filters are applied, and explanations are supported by tool results. The buyer can verify the criteria and results.
+- **Buyer request.** Free text in Polish or English. Follow-ups can compare a one-off change or start a revision of the confirmed criteria.
+- **Catalogue.** Eleven monthly sales CSVs from the Kaggle Apartment Prices in Poland dataset, covering August 2023 through June 2024, with 195,568 source observations across 15 cities. The application imports them once per PostgreSQL catalogue. The Warsaw demo uses June 2024.
+- **Criteria.** One observation month, one or more covered cities or all covered cities, hard requirements, preferences, ordered sort keys, and a shortlist limit. The buyer reviews the interpreted criteria before confirming.
+- **Report.** A table of source listing IDs, observation months, historical asking prices and relevant features, plus match counts and shortlist changes for comparisons. The report can include verified highlights based on those results.
 
 ## Data flow
 
-1. Start PostgreSQL with Docker Compose and create the configured database on a fresh volume. The application imports the sales CSVs into the local catalogue in one transaction, preserving listing IDs, observation month and missing values. A completed catalogue is reused on subsequent starts.
-2. The buyer submits a request. The preferences agent proposes structured criteria and asks for clarification where needed.
-3. The buyer confirms the criteria. The application stores them for the session.
-4. The analysis agent calls search and comparison tools. The application validates arguments and runs deterministic queries and calculations.
-5. The reporting agent produces a shortlist and explanations from the returned records. Deterministic validation checks factual fields and flags unsupported claims.
-6. A follow-up changes the session criteria or requests a scenario. The agents coordinate a new analysis and explain the differences.
+1. On a fresh Compose volume, PostgreSQL creates the configured database. The app creates its tables, imports the sales CSVs and records completion in a single transaction. It preserves source IDs, observation months and missing values, and reuses a completed catalogue on later starts.
+2. The preferences agent uses catalogue metadata to propose criteria or ask for clarification. The CLI displays the validated draft, including the month, cities, requirements, preferences, sort order and limit.
+3. On confirmation, the CLI runs the search directly and stores the result as the baseline for the active session. PostgreSQL applies hard filters and counts all eligible listings. The query sorts by matched preference count when applicable, then applies the requested keys, puts nulls last, resolves ties and applies the limit.
+4. On follow-ups, the analysis agent can retrieve the confirmed result, compare one or more scenarios, or route a revision back to the preferences agent. Each comparison applies validated edits to the same baseline and preserves the month, cities and limit. A revision becomes the baseline only after confirmation.
+5. The CLI renders the table and computed comparisons before requesting highlights. The reporting agent returns structured notes. The application checks their listing references, criteria and comparisons against the results and fills the report text with validated values. If reporting fails, the computed output remains available.
+6. A new scenario clears the active criteria, agent history and latest report. Exiting the CLI repeats the latest report when available.
 
 ## Data sources per input
 
 | Step | Source or tool | Dependency |
 |---|---|---|
-| Import | Local Kaggle sales CSVs | File schema, field meanings and reuse terms need verification. |
-| Criteria | Buyer messages and session state | Model interprets intent and buyer confirms it. |
-| Search and scenarios | Local catalogue and read-only search tools | Results are limited to the selected historical snapshot. |
-| Explanation | Tool results and confirmed criteria | Unsupported claims must be rejected or flagged. |
+| Import | Local Kaggle sales CSVs | The importer checks required files, headers and row values. |
+| Criteria | Buyer messages and catalogue metadata | The model interprets intent, the application validates the criteria, and the buyer confirms them. |
+| Search and scenarios | PostgreSQL catalogue and read-only tools | All queries use validated criteria for one historical snapshot. |
+| Highlights | Computed results and confirmed criteria | Structured notes are checked against the corresponding result before rendering. |
 
 Choosing sources and a refresh process for current listings is post-MVP work.
 
 ## Components and diagram
 
-The catalogue is prepared before a search:
+The importer stores the catalogue and its completion marker together.
 
 ```mermaid
 flowchart LR
     CSV[Kaggle CSV files] -->|batch import| I[Importer]
-    I -->|listing observations| DB[(PostgreSQL catalogue)]
+    I -->|observations and completion marker| DB[(PostgreSQL catalogue)]
 ```
 
-During a planned search, the orchestrator coordinates the agents and retains session state:
+The CLI coordinates confirmation, search, follow-ups and reporting.
 
 ```mermaid
 sequenceDiagram
     actor Buyer
     participant CLI as Conversational CLI
-    participant O as Orchestrator
     participant P as Preferences agent
     participant A as Analysis agent
-    participant T as Search and comparison tools
-    participant DB as PostgreSQL catalogue
+    participant T as Catalogue search
     participant R as Reporting agent
-    participant V as Result validator
 
     Buyer->>CLI: Request in free text
-    CLI->>O: Message and session state
-    O->>P: Interpret request
-    P-->>O: Proposed criteria JSON
-    O-->>CLI: Criteria for confirmation
-    CLI-->>Buyer: Show criteria or ask clarification
-    Buyer->>CLI: Confirm or refine
-    CLI->>O: Confirmed criteria JSON
-    O->>A: Analyse criteria
-    A->>T: Tool arguments JSON
-    T->>DB: Read-only SQL query
-    DB-->>T: Listing observations
-    T-->>A: Records and calculations JSON
-    A-->>O: Analysis and evidence JSON
-    O->>R: Prepare report
-    R-->>O: Draft report and evidence IDs
-    O->>V: Check report against tool results
-    V-->>O: Validated report or flags
-    O-->>CLI: Report and validation flags
-    CLI-->>Buyer: Shortlist and explanation
+    CLI->>P: Interpret the request using catalogue metadata
+    P-->>CLI: Validated draft criteria or clarification
+    CLI-->>Buyer: Show draft or ask clarification
+    Buyer->>CLI: Confirm the draft
+    CLI->>T: Search with confirmed criteria
+    T-->>CLI: Match count and ranked shortlist
+    CLI->>CLI: Save the result as the session baseline
+    CLI-->>Buyer: Render the shortlist
+    opt Report highlights
+        CLI->>R: Supply computed results
+        R-->>CLI: Evidence-checked structured notes
+        CLI-->>Buyer: Render the highlights
+    end
+    Buyer->>CLI: Request a what-if comparison
+    CLI->>A: Supply the request and confirmed baseline
+    loop Each requested variant
+        A->>T: Search with validated scenario criteria
+        T-->>A: Match count and ranked shortlist
+    end
+    A-->>CLI: Complete the analysis with computed comparisons
+    CLI-->>Buyer: Render criteria changes, counts and shortlist differences
 ```
 
-Langfuse is planned to capture agent and tool traces for evaluation runs throughout the flow.
-
-The preferences agent interprets the buyer's needs, distinguishes requirements from preferences and asks clarifying questions. The analysis agent selects tools and passes results to the reporting agent, which explains the shortlist and trade-offs. An orchestrator coordinates these agents and session state. The importer, database, search tools and validation rules are deterministic. Agent decisions and generated explanations are non-deterministic. The CLI collects confirmation and presents results. Monitoring records execution for evaluation.
+The same reporting step can select highlights for comparisons. Langfuse tracing is planned for evaluation runs.
 
 ## Model and tool choices
 
-Use existing language models through an API for the preferences, analysis and reporting agents, with tool calling for the analysis agent. The exact models are undecided and may be shared across roles. Start evaluation with a strong model, then compare a smaller or cheaper model on the same test conversations. No live model run for this proposed workflow has been validated yet. Search and arithmetic remain application tools.
-
-The proposal agent uses Pydantic AI. The CLI selects OpenAI or local Ollama and the configured model through the same provider setup. The experiment runner should reuse that setup and select its evaluation judge independently of the agent model.
+The preferences, analysis and reporting agents use Pydantic AI with the same configured OpenAI or Ollama model. The preferences and reporting agents return typed output through tool calls. The analysis agent also has tools for retrieving the baseline and comparing a scenario. PostgreSQL handles search and ranking, and Python computes comparison differences.
 
 Test [Meta Llama 3.1 8B](https://ollama.com/library/llama3.1) as a local candidate for the agent roles using [Ollama through Pydantic AI](https://pydantic.dev/docs/ai/models/ollama/). Compare it with the baseline model on the same Polish-language buyer conversations in Langfuse. Measure how accurately each model interprets buyer criteria, selects and calls tools, and supports conclusions with tool results. Use the same separate judge model and scoring prompt for both experiment runs.
 
 ## The stack
 
-ListingLens uses Python for its CLI and PostgreSQL for its historical catalogue. The initial import uses Python's CSV reader and Psycopg. Pydantic AI is planned to request structured criteria and tool calls, with session state and buyer confirmation handled in Python. Consider [LlamaIndex](https://developers.llamaindex.ai/python/framework/) if a later version needs to retrieve information from listing descriptions, PDFs or other documents.
+ListingLens uses Python for the CLI and session state, Psycopg to access PostgreSQL, and Python's CSV reader for the initial import. Docker Compose runs the application and database locally. The CLI can also run on the host against PostgreSQL. See the [setup instructions](../README.md).
 
 ## Human-in-the-loop
 
-The buyer reviews and confirms interpreted requirements before the search. If a preference is ambiguous, the agent asks before applying a consequential constraint. The buyer reviews the shortlist and missing information before making a decision. A developer reviews evaluation traces and flagged unsupported claims during development.
+The buyer confirms interpreted criteria before the first search and before replacing a confirmed baseline. The preferences agent can ask about ambiguous criteria. The analysis agent can clarify whether a follow-up is hypothetical or should revise the confirmed search. The report keeps missing data visible for the buyer's review.
 
-## Evaluation
+## Planned evaluation
 
 Use a versioned [Langfuse dataset](https://langfuse.com/docs/evaluation/experiments/datasets) of manually labelled buyer conversations covering hard requirements, preferences, ambiguous language, missing fields, no results and follow-up changes. Run the workflow as a Langfuse experiment. Use deterministic evaluators to score confirmed criteria against the labels and compare search results and scenario calculations with independently computed catalogue queries. Record tool failures, latency, model usage and model and prompt versions with the experiment, then report case and failure counts.
 
@@ -109,7 +104,7 @@ Use [LLM-as-a-Judge in Langfuse](https://langfuse.com/docs/evaluation/evaluation
 
 ## Cost estimation
 
-A run comprises calls to the preferences, analysis and reporting agents, any clarification, tool calls and a final explanation. Local PostgreSQL queries and import have no per-query service fee. Model cost is the sum across agent calls of input tokens multiplied by the model's input rate and output tokens multiplied by its output rate. For an illustrative run totalling 10,000 input and 2,000 output tokens at one rate, cost is `0.01 × input price per million + 0.002 × output price per million`. Model prices, token counts and tracing costs remain to be measured. CSV import is a one-time local processing cost per initialized catalogue.
+Model usage depends on the number of preference, analysis and reporting calls in a session. Local PostgreSQL queries and import have no per-query service fee. Model cost is the sum across calls of input tokens multiplied by the model's input rate and output tokens multiplied by its output rate. For an illustrative run totalling 10,000 input and 2,000 output tokens at one rate, cost is `0.01 × input price per million + 0.002 × output price per million`. Model prices, token counts and tracing costs remain to be measured. CSV import is a one-time local processing cost per initialized catalogue.
 
 ## Privacy and compliance
 
@@ -117,19 +112,19 @@ The prototype uses property listings and buyer-provided preferences. Buyers coul
 
 ## Infrastructure
 
-Run the catalogue and application locally with Docker Compose. PostgreSQL uses a named volume so the initialized catalogue persists across container restarts. A hosted model API for the planned conversational workflow requires network access and credentials. Deployment, access control and hosting location remain open for a later version.
+The default Compose setup uses the `postgres_data` volume to keep the catalogue across restarts. OpenAI requires network access and credentials. Ollama requires a reachable server with the chosen model loaded. Deployment, access control and hosting location remain open for a later version.
 
 ## Tradeoffs and limitations
 
 The prototype uses historical asking prices and does not establish current availability. The catalogue has missing values and no listing descriptions or URLs. Cross-month ID semantics require verification before treating repeated IDs as a price history. Coverage is limited to the supplied data.
 
-For preference interpretation, a fixed form is the non-LLM alternative. An LLM is proposed to support conversational refinements. For tool selection and explanation, fixed workflows and templates are alternatives. An LLM is proposed to handle varied questions and explain trade-offs. Both choices require evaluation against deterministic results.
+The reporting agent receives detailed fields for the first ten offers in each shortlist. The CLI table can show more offers when the buyer raises the result limit.
 
 ## Open questions
 
 - Which current listing sources and refresh process can support the eventual product?
-- What do listing IDs, distance units and negative amenity values mean in the dataset?
-- How should missing features affect rankings and eligibility?
+- Can repeated offer IDs support a reliable cross-month price history for a property?
+- How well do the current missing-value rules serve buyers across realistic searches?
 - Which model and orchestration approach meet quality and cost needs?
 - Does a separate verification agent improve results over deterministic checks?
 - What are the dataset's permitted uses and redistribution conditions?

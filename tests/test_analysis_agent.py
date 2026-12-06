@@ -57,7 +57,7 @@ class AnalysisAgentTests(unittest.TestCase):
             return ModelResponse(parts=[next(responses)])
 
         deps = AnalysisDependencies(options=OPTIONS, baseline=baseline, search=search)
-        create_analysis_agent(FunctionModel(respond)).run_sync("A gdyby dołożyć 50 tys.?", deps=deps)
+        create_analysis_agent(FunctionModel(respond)).run_sync("What if I add PLN 50,000?", deps=deps)
 
         self.assertEqual(len(searches), 1)
         self.assertEqual(searches[0].cities, BASELINE.cities)
@@ -79,7 +79,7 @@ class AnalysisAgentTests(unittest.TestCase):
                      sort=[key.model_dump(mode="json") for key in (school, area)]),
             ]),
             ModelResponse(parts=[call("finish_analysis")]),
-            ModelResponse(parts=[call("revise_baseline", request="Usuń wymóg miejsca parkingowego na stałe.")]),
+            ModelResponse(parts=[call("revise_baseline", request="Remove the parking requirement for the rest of the session.")]),
         ])
 
         def propose(messages, info):
@@ -93,9 +93,12 @@ class AnalysisAgentTests(unittest.TestCase):
             return SearchResult(criteria=criteria, match_count=len(searches), shortlist=())
 
         inputs = iter([
-            "Warszawa, czerwiec 2024, do 700 tys., z parkingiem, najpierw największe, potem najbliżej szkoły", "confirm",
-            "Porównaj wyższy budżet oraz wariant z opcjonalnym parkingiem, najpierw najbliższe szkoły, potem największe",
-            "Usuń wymóg parkingu na stałe", "confirm", "quit",
+            "Warsaw, June 2024, up to PLN 700,000, parking required. Sort by largest area, then closest to a school.",
+            "confirm",
+            "Compare a higher budget and a scenario with optional parking sorted by school distance, then largest area.",
+            "Remove the parking requirement for the rest of the session.",
+            "confirm",
+            "quit",
         ])
         search_counts = []
 
@@ -127,11 +130,11 @@ class AnalysisAgentTests(unittest.TestCase):
         )
 
     def test_cli_waits_for_clarified_intent_before_comparing_or_revising(self):
-        request = "Zwiększ budżet o 50 tys. zł."
-        question = "Czy porównać wariant z wyższym budżetem, czy zmienić budżet na resztę sesji?"
-        revision_request = "Zmień maksymalny budżet na 750 tys. zł na resztę sesji."
-        start = "Warszawa, czerwiec 2024, do 700 tys. zł, z parkingiem"
-        replies = ("Tylko porównaj.", "Na resztę sesji.")
+        request = "Raise the budget by PLN 50,000."
+        question = "Should I compare a higher budget or change the budget for the rest of the session?"
+        revision_request = "Set the budget ceiling to PLN 750,000 for the rest of the session."
+        start = "Warsaw, June 2024, up to PLN 700,000, parking required."
+        replies = ("Just compare.", "For the rest of the session.")
         revised = BASELINE.model_copy(update={
             "hard_requirements": (Criterion(field="price_pln", operator="max", value=750000), PARKING),
         })
@@ -180,9 +183,10 @@ class AnalysisAgentTests(unittest.TestCase):
         self.assertEqual(proposal_requests, [start, revision_request])
 
     def test_cli_sessions_do_not_share_comparison_history(self):
+        question = "Which city and month should I use for the new search?"
         proposals = iter([
             ToolCallPart("propose_criteria", BASELINE.model_dump_json()),
-            call("ask_clarification", question="Jakie miasto i miesiąc wybrać w nowym wyszukiwaniu?"),
+            call("ask_clarification", question=question),
         ])
         responses = iter([
             call("compare_scenario", budget_delta_pln=50000),
@@ -201,14 +205,14 @@ class AnalysisAgentTests(unittest.TestCase):
             search=lambda criteria: SearchResult(criteria=criteria, match_count=1, shortlist=()),
         )
         first, second = StringIO(), StringIO()
-        first_inputs = ["Warszawa, czerwiec 2024", "confirm", "Porównaj wariant z budżetem wyższym o 50 tys. zł", "exit"]
-        second_inputs = ["Pokaż poprzedni wariant", "confirm", "exit"]
+        first_inputs = ["Warsaw, June 2024", "confirm", "Compare a budget PLN 50,000 higher.", "exit"]
+        second_inputs = ["Show the previous scenario.", "confirm", "exit"]
         with patch("builtins.input", side_effect=first_inputs), redirect_stdout(first):
             run_proposal_session(agent, OPTIONS, analysis)
         with patch("builtins.input", side_effect=second_inputs), redirect_stdout(second):
             run_proposal_session(agent, OPTIONS, analysis)
 
         self.assertIn("Final report\nScenario 1", first.getvalue())
-        self.assertIn("Jakie miasto i miesiąc wybrać w nowym wyszukiwaniu?", second.getvalue())
+        self.assertIn(question, second.getvalue())
         self.assertIn("No confirmed search to report.", second.getvalue())
         self.assertNotIn("Scenario 1", second.getvalue())

@@ -185,10 +185,18 @@ class ReportingAgentTests(unittest.TestCase):
 
     def test_cli_renders_polish_reports_with_grounded_offer_details(self):
         proposal = call("propose_criteria", report_language="pl", **CRITERIA.model_dump(mode="json"))
+        proposals = iter([ModelHTTPError(401, "test", "private error detail"), ModelResponse(parts=[proposal])])
         analyses = iter([
             ModelResponse(parts=[call("search_confirmed"), call("compare_scenario", budget_delta_pln=50000)]),
             ModelResponse(parts=[call("finish_analysis", report_language="pl")]),
         ])
+
+        def propose(messages, info):
+            self.assertIn("Current report language: pl.", info.instructions)
+            response = next(proposals)
+            if isinstance(response, ModelHTTPError):
+                raise response
+            return response
 
         def report(messages, info):
             data = json.loads(info.instructions.split("Computed report evidence\n", 1)[1])
@@ -201,14 +209,17 @@ class ReportingAgentTests(unittest.TestCase):
                 notes.append({"kind": "scenario", "section": 1, "change": "added", "observation_id": 3})
             return ModelResponse(parts=[call("report_highlights", notes=notes)])
 
-        agent = create_proposal_agent(FunctionModel(lambda messages, info: ModelResponse(parts=[proposal])))
+        agent = create_proposal_agent(FunctionModel(propose))
         analyse = create_analysis_agent(FunctionModel(lambda messages, info: next(analyses)))
         reporter = create_reporting_agent(FunctionModel(report))
-        output = StringIO()
-        inputs = ["Szukam mieszkania w Warszawie z czerwca 2024", "confirm", "Porównaj wyższy budżet", "wyjdź"]
-        with patch("builtins.input", side_effect=inputs), redirect_stdout(output):
+        output, errors = StringIO(), StringIO()
+        request = "Szukam mieszkania w Warszawie z czerwca 2024"
+        inputs = ["nowy scenariusz", request, request, "potwierdź", "Porównaj wyższy budżet", "wyjdź"]
+        with patch("builtins.input", side_effect=inputs), redirect_stdout(output), redirect_stderr(errors):
             run_proposal_session(agent, OPTIONS, AnalysisSession(run=analyse.run_sync, search=search_result), reporter)
 
+        self.assertIn("Odmówiono dostępu do modelu.", errors.getvalue())
+        self.assertNotIn("private error detail", errors.getvalue())
         transcript, heading, final_report = output.getvalue().partition("\nRaport końcowy\n")
         self.assertTrue(heading)
         self.assertEqual(transcript.count("Oferty archiwalne"), 3)
@@ -310,7 +321,7 @@ class ReportingAgentTests(unittest.TestCase):
             }])])
 
         session = AnalysisSession(run=analysis_agent.run_sync, search=search)
-        inputs = iter(["Warszawa, czerwiec 2024", "confirm", "Porównaj wyższy budżet i opcjonalny parking", "quit"])
+        inputs = iter(["Warsaw, June 2024", "confirm", "Compare a higher budget and optional parking.", "quit"])
         search_counts = []
 
         def read(prompt):
@@ -350,7 +361,7 @@ class ReportingAgentTests(unittest.TestCase):
                     search=lambda criteria: SearchResult(criteria=criteria, match_count=0, shortlist=()),
                 )
                 output = StringIO()
-                with patch("builtins.input", side_effect=["Warszawa", "confirm", close]), redirect_stdout(output):
+                with patch("builtins.input", side_effect=["Warsaw", "confirm", close]), redirect_stdout(output):
                     run_proposal_session(create_proposal_agent(FunctionModel(propose)), OPTIONS, session,
                                          reporter=create_reporting_agent(FunctionModel(must_not_run)))
                 self.assertIn("Final report\nHistorical listings", output.getvalue())
@@ -365,7 +376,7 @@ class ReportingAgentTests(unittest.TestCase):
 
         output = StringIO()
         session = AnalysisSession(run=must_not_run, search=must_not_run)
-        with patch("builtins.input", side_effect=["Warszawa", "exit"]), redirect_stdout(output):
+        with patch("builtins.input", side_effect=["Warsaw", "exit"]), redirect_stdout(output):
             run_proposal_session(create_proposal_agent(FunctionModel(propose)), OPTIONS, session,
                                  reporter=create_reporting_agent(FunctionModel(must_not_run)))
 

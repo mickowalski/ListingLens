@@ -92,7 +92,8 @@ def run_proposal_session(
     reporter: Agent[ReportEvidence, ReportNotes] | None = None,
 ) -> None:
     print("Welcome to ListingLens. Describe the apartment you want to find in the historical catalogue.")
-    print("Type 'new scenario' or 'nowy scenariusz' to start over. Type 'exit' or 'wyjdź' to quit.")
+    print("Type 'new scenario' to start over or 'exit' to quit.")
+    print("Wpisz „nowy scenariusz”, aby rozpocząć po polsku, lub „wyjdź”, aby zakończyć.")
     history: list[ModelMessage] = []
     analysis_history: list[ModelMessage] = []
     baseline: SearchResult | None = None
@@ -194,22 +195,46 @@ def run_proposal_session(
             print()
             break
         except psycopg.Error as error:
-            print(f"Catalogue search failed ({type(error).__name__}). You can retry.", file=sys.stderr)
+            print(localize(
+                language,
+                f"Catalogue search failed ({type(error).__name__}). You can retry.",
+                f"Wyszukiwanie w katalogu nie powiodło się ({type(error).__name__}). Spróbuj ponownie.",
+            ), file=sys.stderr)
             continue
         except TimeoutError:
-            print("The model request timed out. Please try again.", file=sys.stderr)
+            print(localize(
+                language,
+                "The model request timed out. Please try again.",
+                "Upłynął czas oczekiwania na odpowiedź modelu. Spróbuj ponownie.",
+            ), file=sys.stderr)
             continue
         except UnexpectedModelBehavior:
-            print("The model did not return valid search criteria. Please revise the request and try again.", file=sys.stderr)
+            print(localize(
+                language,
+                "The model did not return valid search criteria. Please revise the request and try again.",
+                "Model zwrócił nieprawidłowe kryteria wyszukiwania. Zmień treść zapytania i spróbuj ponownie.",
+            ), file=sys.stderr)
             continue
         except ModelHTTPError as error:
             if error.status_code in {401, 403}:
-                print("Model access was denied. Check the provider credentials and model permissions.", file=sys.stderr)
+                print(localize(
+                    language,
+                    "Model access was denied. Check the provider credentials and model permissions.",
+                    "Odmówiono dostępu do modelu. Sprawdź dane uwierzytelniające dostawcy i uprawnienia do modelu.",
+                ), file=sys.stderr)
             else:
-                print("The model request failed. Check the model name and provider settings.", file=sys.stderr)
+                print(localize(
+                    language,
+                    "The model request failed. Check the model name and provider settings.",
+                    "Żądanie do modelu nie powiodło się. Sprawdź nazwę modelu i ustawienia dostawcy.",
+                ), file=sys.stderr)
             continue
         except AgentRunError:
-            print("The model request failed. Check the provider connection, then try again.", file=sys.stderr)
+            print(localize(
+                language,
+                "The model request failed. Check the provider connection, then try again.",
+                "Żądanie do modelu nie powiodło się. Sprawdź połączenie z dostawcą i spróbuj ponownie.",
+            ), file=sys.stderr)
             continue
 
         history = result.all_messages()

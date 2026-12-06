@@ -1,6 +1,6 @@
 # ListingLens
 
-ListingLens is a conversational CLI for a historical catalogue of apartment listings. It imports the bundled sales data into PostgreSQL and helps buyers turn their requests into search criteria they can review and confirm. The full search and comparison workflow is described in the [proposal](docs/Proposal.md) and [system design](docs/System%20Design.md).
+ListingLens is a conversational CLI for historical apartment sales listings across 15 Polish cities. It imports the bundled sales data into PostgreSQL, turns buyer requests into criteria for confirmation, and shows a ranked shortlist and what-if comparisons. See the [architecture overview](docs/ARCHITECTURE.md) for how the workflow is implemented.
 
 ## Run with Docker Compose
 
@@ -16,23 +16,46 @@ Set `DB_PASSWORD`, `LISTINGLENS_MODEL` and `OPENAI_API_KEY` in `.env`. Choose an
 docker compose run --build --rm app
 ```
 
-Compose starts PostgreSQL and waits for it to be ready. On a fresh database, ListingLens initializes the catalogue and reports the import result before opening the CLI. Later launches reuse the stored catalogue.
-
-Try `Szukam mieszkania w Warszawie z czerwca 2024 do 700 000 zł. Miejsce parkingowe jest obowiązkowe, a balkon mile widziany.` The preferences agent clarifies the request and shows the draft criteria. Describe a correction, or type `confirm` to save the criteria and search the historical catalogue.
-
-Ask to sort by one or more catalogue or report columns, each in ascending or descending order. For example, add `Posortuj od największej powierzchni, a przy remisie od najmniejszej odległości od szkoły` to the initial request or ask after confirming to compare the new order with the confirmed search. The report shows the sort order and the values used to sort.
-
-Then ask `Porównaj dwa warianty. W pierwszym zwiększ budżet o 50 000 zł, a w drugim potraktuj parking jako opcjonalny.` The analysis agent compares each variant with the confirmed search and shows the match counts and shortlist changes. Comparisons keep the confirmed month, cities and result limit. To update the confirmed criteria, ask for a revision and confirm the new draft. Use `anuluj` or `cancel` to discard a revision.
-
-Type `nowy scenariusz`, `new scenario` or `reset` to clear the criteria, conversation history and report and begin an independent search in the same CLI session. Type `wyjdź` or `exit` to close the active scenario and end the conversation. The CLI displays the active scenario's latest report on exit if its criteria were confirmed.
-
-The report follows requests written in Polish or English. It shows a table of historical offers with asking prices and fields such as parking and balcony. Comparison summaries identify changes to the shortlist by price, area and number of rooms. The agent uses detailed data from the first ten offers in each shortlist to highlight points such as a lower asking price paired with a smaller area. If the reporting model fails, the table and computed comparisons are still available.
-
-For Ollama, set `LISTINGLENS_MODEL_PROVIDER=ollama`, `LISTINGLENS_MODEL` to a pulled model that supports function calling, and `OLLAMA_BASE_URL` to the server's URL ending in `/v1`. The Compose default is `http://host.docker.internal:11434/v1` for Docker Desktop. Use a URL reachable from the container for other setups. On a direct host run, export the same model variables in the shell and use `http://localhost:11434/v1` for an Ollama server on that host.
+Compose starts PostgreSQL and waits for it to be ready. The first successful launch prints `Import complete` and the import counts before opening the CLI. Later launches print `Catalogue ready` and reuse the stored catalogue.
 
 Run `docker compose run --build --rm app --init-catalogue` to initialize or reuse the catalogue without model credentials.
 
-PostgreSQL stores its data in the named `postgres_data` volume. `docker compose down` stops and removes the containers while preserving the volume. The PostgreSQL image uses database credentials from `.env` when initializing a new volume. Changing those values later does not modify an existing database or its credentials.
+PostgreSQL stores its data in the named `postgres_data` volume. `docker compose down` stops and removes the containers while preserving the volume. The PostgreSQL image uses database credentials from `.env` when initializing a new volume. An existing database retains its current credentials when `.env` changes.
+
+## Try the Warsaw demo
+
+1. Enter `I'm looking for an apartment in Warsaw from the June 2024 snapshot for up to PLN 700,000. Parking is required and a balcony is preferred.` The draft shows the month, cities, requirements, preferences, sort order and result limit. Correct the draft if needed, then type `confirm` to search.
+2. Try `Compare two scenarios. In the first, raise the budget by PLN 50,000. In the second, make parking optional.` Each variant is compared independently with the confirmed search and keeps its month, cities and result limit. The report shows the criteria edits, difference in match counts, and shortlist additions or removals. It also indicates when the same offers appear in a different order.
+3. Try `Sort by largest floor area first, then by shortest distance to a school.` You can also include ordered sort keys in the initial request. The report shows the sort order and includes the relevant columns.
+
+To update the confirmed search for the rest of the session, ask for a revision and confirm the new draft. Use `cancel` to discard a revision. Type `new scenario` or `reset` to clear the criteria, conversation history and report. On `exit`, the CLI repeats the active scenario's latest report if one is available.
+
+The report uses Polish or English based on the conversation. You can also ask for either language explicitly. The table shows historical asking prices, area, rooms, and fields relevant to the criteria. A missing amenity value is labelled separately from an explicit `no`. The reporting agent selects highlights from computed results and detailed data for the first ten offers in each shortlist. The table and comparisons are available even if the explanation step fails.
+
+## Use Ollama
+
+Set `LISTINGLENS_MODEL_PROVIDER=ollama`, `LISTINGLENS_MODEL` to a pulled model that supports function calling, and `OLLAMA_BASE_URL` to the server's URL ending in `/v1`. The Compose default is `http://host.docker.internal:11434/v1` for Docker Desktop. Use a URL reachable from the container for other setups. For the host CLI, use `http://localhost:11434/v1` if the server runs locally. Set `OLLAMA_API_KEY` if your endpoint requires it.
+
+## Run the CLI on the host
+
+Install Python 3.13 or newer and uv. From the repository root, copy `.env.example` to `.env` and configure the database password and model as described above. If you want Compose to run PostgreSQL, publish its port on the loopback interface and wait for the service to be ready.
+
+```sh
+docker compose -f compose.yaml -f - up --wait db <<'YAML'
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+YAML
+```
+
+Start the CLI from the repository root. You can append `--init-catalogue` to initialize the database without model credentials.
+
+```sh
+DB_HOST=127.0.0.1 DB_PORT=5432 uv run --locked --env-file .env listinglens
+```
+
+For a PostgreSQL instance you manage, set `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASSWORD` in `.env`, then run `uv run --locked --env-file .env listinglens`. Set `DB_SSLMODE` if the server requires a specific TLS mode. Use a role with `CONNECT` on the database and `USAGE` and `CREATE` on the schema where it will own the catalogue tables. The CSV directory defaults to `data/archive` and can be set with `LISTINGLENS_CSV_DIR`.
 
 ## Run tests
 
@@ -80,4 +103,4 @@ Source row counts across all 11 snapshots by city label
 
 The source ID identifies an offer and can recur across months. An offer ID does not by itself identify a property independently of the offer. The most frequently missing fields are condition (146,307), building material (77,382), property type (42,261), floor (34,594), and build year (32,216). Elevator is missing in 9,702 rows. Each amenity column contains only `yes`, `no`, or an empty value.
 
-The prices are historical asking prices. When preferences are set, ListingLens first ranks offers by the number of preferences they satisfy, from most to fewest. It then applies the requested sort columns in order. Any remaining ties are resolved by ascending price, city, and source listing ID, with the result limit applied after sorting. Missing values sort last for each column in either direction. Unknown fields cannot satisfy a hard requirement and receive no ranking credit. The proposal, analysis and reporting agents use Pydantic AI. Langfuse evaluation is planned for a later stage.
+The prices are historical asking prices. When preferences are set, ListingLens first ranks offers by the number of preferences they satisfy, from most to fewest. It then applies the requested sort columns in order and adds ascending price if price is absent. City and source listing ID break any remaining ties. The result limit is applied after sorting. Missing values sort last for each column in either direction, fail hard requirements, and receive no preference credit.

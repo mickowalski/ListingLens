@@ -25,7 +25,7 @@ OPTIONS: SearchOptions = {
 }
 
 
-def proposal(*, city="Łódź", budget=700000):
+def proposal(*, city="lodz", budget=700000):
     return ModelResponse(parts=[ToolCallPart("propose_criteria", json.dumps({
         "observation_month": "2024-06-01",
         "cities": [city],
@@ -40,6 +40,8 @@ def clarification(question):
 
 class ProposalAgentTests(unittest.TestCase):
     def test_retries_out_of_catalogue_cities_as_a_clarification(self):
+        question = "Would you choose Lodz or Warsaw instead?"
+
         def respond(messages, info):
             self.assertIn('"2024-06-01": ["lodz", "warszawa"]', info.instructions)
             self.assertEqual(info.function_tools, [])
@@ -48,12 +50,12 @@ class ProposalAgentTests(unittest.TestCase):
             retry = messages[-1].parts[0]
             self.assertIsInstance(retry, ToolReturnPart)
             self.assertIn("Outside the catalogue: Zakopane", retry.content)
-            return clarification("Czy zamiast tego wybierasz Łódź lub Warszawę?")
+            return clarification(question)
 
-        result = create_proposal_agent(FunctionModel(respond)).run_sync("Szukam w Zakopanem", deps=OPTIONS)
+        result = create_proposal_agent(FunctionModel(respond)).run_sync("I'm looking in Zakopane.", deps=OPTIONS)
 
         self.assertIsInstance(result.output, Clarification)
-        self.assertEqual(result.output.question, "Czy zamiast tego wybierasz Łódź lub Warszawę?")
+        self.assertEqual(result.output.question, question)
 
     def test_rejects_malformed_structured_output_after_bounded_retries(self):
         def respond(messages, info):
@@ -61,13 +63,13 @@ class ProposalAgentTests(unittest.TestCase):
 
         agent = create_proposal_agent(FunctionModel(respond))
         with self.assertRaises(UnexpectedModelBehavior):
-            agent.run_sync("W Łodzi z czerwca 2024 do 700 000 zł", deps=OPTIONS)
+            agent.run_sync("Lodz, June 2024, up to PLN 700,000.", deps=OPTIONS)
 
     def test_canonicalizes_valid_criteria(self):
         def respond(messages, info):
-            return proposal()
+            return proposal(city="Łódź")
 
-        result = create_proposal_agent(FunctionModel(respond)).run_sync("Szukam w Łodzi", deps=OPTIONS)
+        result = create_proposal_agent(FunctionModel(respond)).run_sync("I'm looking in Lodz.", deps=OPTIONS)
 
         self.assertEqual(result.output.cities, ("lodz",))
         self.assertEqual(result.output.hard_requirements[0].value, Decimal(700000))
@@ -77,8 +79,9 @@ class ProposalAgentTests(unittest.TestCase):
 class ProposalSessionTests(unittest.TestCase):
     def test_clarifies_revises_and_confirms_only_the_latest_valid_draft(self):
         output, errors = StringIO(), StringIO()
+        question = "Which observation month should I use?"
         responses = iter([
-            clarification("Który miesiąc wybrać?"),
+            clarification(question),
             proposal(),
             ModelHTTPError(401, "test-model", {"detail": "private provider response"}),
             proposal(budget=750000),
@@ -96,16 +99,15 @@ class ProposalSessionTests(unittest.TestCase):
                 raise response
             return response
 
-        inputs = [
-            "Szukam w Łodzi", "confirm", "Czerwiec 2024", "Zmień budżet", "confirm",
-            "Do 750 000 zł", "potwierdź", "Do 800 000 zł", "quit",
-        ]
+        start, month = "I'm looking in Lodz.", "June 2024"
+        inputs = [start, "confirm", month, "Change the budget.", "confirm",
+                  "Up to PLN 750,000.", "confirm", "Up to PLN 800,000.", "quit"]
         agent = create_proposal_agent(FunctionModel(respond))
         with patch("builtins.input", side_effect=inputs), redirect_stdout(output), redirect_stderr(errors):
             run_proposal_session(agent, OPTIONS)
 
         transcript = output.getvalue()
-        self.assertIn("Który miesiąc wybrać?", transcript)
+        self.assertIn(question, transcript)
         self.assertEqual(transcript.count("There is no proposal ready to confirm."), 2)
         self.assertEqual(transcript.count("Criteria confirmed for this session."), 1)
         self.assertIn("Cities  lodz", transcript)
@@ -113,5 +115,5 @@ class ProposalSessionTests(unittest.TestCase):
         self.assertIn("has balcony = true", transcript)
         self.assertIn("Model access was denied", errors.getvalue())
         self.assertNotIn("private provider response", errors.getvalue())
-        self.assertEqual(requests[1][0], ["Szukam w Łodzi", "Czerwiec 2024"])
+        self.assertEqual(requests[1][0], [start, month])
         self.assertIn('"value":"750000"', requests[-1][1])

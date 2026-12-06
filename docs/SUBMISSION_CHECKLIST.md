@@ -3,7 +3,7 @@
 Run through this list before turning in your graduation project. It's intentionally general: adapt it to whatever your project actually does.
 
 ## Environment & reproducibility
-- [ ] `git clone` into a brand-new directory, then `docker compose up --build` works with no manual fixes.
+- [ ] Clone into a new directory, configure `.env` as described in the README, and launch the CLI with `docker compose run --build --rm app`.
 - [ ] `.env.example` lists every environment variable the app needs, with placeholder (not real) values.
 - [ ] `uv.lock` is committed and matches `pyproject.toml` (`uv lock --check`).
 - [ ] No machine-specific paths, credentials, or local-only assumptions are hardcoded.
@@ -14,14 +14,14 @@ Run through this list before turning in your graduation project. It's intentiona
 - [ ] You (or someone else) have followed the setup instructions on a clean clone, line by line.
 
 ## Code & functionality
-- [ ] The application starts, and the documented golden-path use case works end to end.
+- [ ] The Warsaw demo runs end to end with a configured model, from confirming criteria to comparing scenarios and exiting with the latest report.
 - [ ] Reasonable errors are handled gracefully (no unhandled stack traces on bad input).
 - [ ] No leftover debug prints, commented-out code, or dead files.
 
 ## Data & secrets
 - [ ] Sample/test data contains no real personal or sensitive information.
 - [ ] No `.env`, API keys, or other secrets are committed (check `git log` history too, not just the current tree).
-- [ ] Large or generated data files are excluded via `.gitignore` rather than committed.
+- [ ] The bundled source CSVs and their licence are present. Generated data and database backups stay out of version control.
 
 ## Submission logistics
 - [ ] Final code is on the `main` branch — other branches are not reviewed.

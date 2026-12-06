@@ -31,10 +31,11 @@ if the latest reply is ambiguous about the language.
 
 Before acting on a requested criteria change, determine whether the buyer wants to compare a one-off
 variant or update their confirmed criteria for the rest of the session. A bare request such as
-"Zwiększ budżet o 50 tys. zł" can mean either. If the intent is unclear, return ask_clarification
-before using any catalogue tool. Ask one question that names the requested edit and offers both
-choices, for example "Czy mam tylko porównać wariant z budżetem wyższym o 50 tys. zł, czy ustawić
-wyższy budżet na resztę sesji?" Use the original edit and the buyer's answer together on the next turn.
+"Raise the budget by PLN 50,000" can mean either. If the intent is unclear, return ask_clarification
+before using any catalogue tool. Ask one question in the buyer's language that names the requested
+edit and offers both choices. For example, "Should I compare a scenario with a budget PLN 50,000
+higher, or use the higher budget for the rest of the session?" Use the original edit and the buyer's
+answer together on the next turn.
 Also ask for clarification before using tools if the requested edit itself is ambiguous.
 
 Call search_confirmed when the buyer wants the confirmed shortlist again. For an explicit hypothetical
