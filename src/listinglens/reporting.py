@@ -77,9 +77,12 @@ def field_label(field: str, language: ReportLanguage = "en") -> str:
     return field.removesuffix("_pln").removesuffix("_km").replace("_", " ")
 
 
-def format_sort_order(sort: SortOrder | None, language: ReportLanguage = "en") -> str:
-    if sort is None:
-        return localize(language, "preferences matched, then lowest price", "spełnione preferencje, potem najniższa cena")
+def format_sort_order(order: tuple[SortOrder, ...], language: ReportLanguage = "en") -> str:
+    separator = localize(language, ", then ", ", następnie ")
+    return separator.join(_format_sort_key(key, language) for key in order)
+
+
+def _format_sort_key(sort: SortOrder, language: ReportLanguage) -> str:
     label = field_label(sort.field, language)
     if language == "en":
         label = {
@@ -160,14 +163,14 @@ def _render_search(result: SearchResult, language: ReportLanguage, baseline_fiel
     )
     lines = [
         f"{tr('Historical listings', 'Oferty archiwalne')} · {criteria.observation_month:%Y-%m} · {cities}",
-        f"{tr('Sort order', 'Kolejność sortowania')}  {format_sort_order(criteria.sort, language)}",
+        f"{tr('Sort order', 'Kolejność sortowania')}  {format_sort_order(criteria.sort_order, language)}",
         f"{tr('Matches', 'Znaleziono')} {result.match_count} · {tr('Showing', 'Wyświetlono')} {len(result.shortlist)}",
     ]
     if not result.shortlist:
         return "\n".join((*lines, tr("No matching listings.", "Brak ofert spełniających kryteria.")))
 
     criteria_fields = (criterion.field for criterion in (*criteria.hard_requirements, *criteria.preferences))
-    sort_fields = (criteria.sort.field,) if criteria.sort else ()
+    sort_fields = tuple(key.field for key in criteria.sort)
     fields = [
         field for field in dict.fromkeys((*criteria_fields, *baseline_fields, *sort_fields))
         if field in SEARCH_FIELDS and field not in LISTING_COLUMNS
@@ -216,8 +219,8 @@ def render_report(evidence: ReportEvidence) -> str:
         changes = criterion_changes(comparison, language)
         lines = [format_scenario(number, language)]
         lines.extend(f"{action}: {format_criterion(criterion, language)}" for action, criterion in changes)
-        previous_sort = comparison.baseline.criteria.sort
-        if previous_sort != comparison.scenario.criteria.sort:
+        previous_sort = comparison.baseline.criteria.sort_order
+        if previous_sort != comparison.scenario.criteria.sort_order:
             label = tr("Previous sort order", "Poprzednia kolejność sortowania")
             lines.append(f"{label}  {format_sort_order(previous_sort, language)}")
         elif not changes:

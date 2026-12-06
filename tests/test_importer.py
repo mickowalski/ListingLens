@@ -151,10 +151,14 @@ class ImportIntegrationTests(unittest.TestCase):
             writer = csv.DictWriter(output, fieldnames=COLUMNS)
             writer.writeheader()
             writer.writerows([
-                {**self.row, "id": "near", "schoolDistance": "0.2", "hasBalcony": "no"},
-                {**self.row, "id": "near-balcony", "schoolDistance": "0.2", "hasBalcony": "yes"},
-                {**self.row, "id": "large", "squareMeters": "80", "price": "450000", "schoolDistance": "1.5"},
-                {**self.row, "id": "no-distance", "squareMeters": "60", "hasBalcony": "yes"},
+                {**self.row, "id": "near", "schoolDistance": "0.2", "hasParkingSpace": "yes"},
+                {**self.row, "id": "near-balcony", "schoolDistance": "0.2", "hasBalcony": "yes", "hasParkingSpace": "yes"},
+                {**self.row, "id": "larger-near", "schoolDistance": "0.2", "squareMeters": "65", "price": "440000",
+                 "hasBalcony": "yes", "hasParkingSpace": "yes"},
+                {**self.row, "id": "far-balcony", "schoolDistance": "1.5", "squareMeters": "80",
+                 "hasBalcony": "yes", "hasParkingSpace": "yes"},
+                {**self.row, "id": "large", "schoolDistance": "0.1", "squareMeters": "90"},
+                {**self.row, "id": "no-distance", "squareMeters": "60", "hasBalcony": "yes", "hasParkingSpace": "yes"},
                 {**self.row, "id": "over-budget", "squareMeters": "95", "price": "500000", "schoolDistance": "0.1"},
             ])
         initialize_catalogue(self.connection, self.path)
@@ -162,36 +166,46 @@ class ImportIntegrationTests(unittest.TestCase):
             observation_month=month,
             cities=("warszawa",),
             hard_requirements=(Criterion(field="price_pln", operator="max", value=450000),),
-            preferences=(Criterion(field="has_balcony", operator="eq", value=True),),
+            preferences=(
+                Criterion(field="has_balcony", operator="eq", value=True),
+                Criterion(field="has_parking_space", operator="eq", value=True),
+            ),
+            sort=(SortOrder(field="school_distance_km", direction="asc"), SortOrder(field="square_meters", direction="desc")),
             limit=2,
         )
 
         for field in SORT_FIELDS:
             with self.subTest(field=field):
                 result = search_catalogue(self.connection, criteria.model_copy(update={
-                    "sort": SortOrder(field=field, direction="asc"),
+                    "sort": (SortOrder(field=field, direction="asc"),),
                 }))
-                self.assertEqual((result.match_count, len(result.shortlist)), (4, 2))
+                self.assertEqual(result.match_count, 6)
+                self.assertEqual([row.preference_score for row in result.shortlist], [2, 2])
 
-        orders = (
-            ("square_meters", "desc", 2, ["large", "no-distance"]),
-            ("school_distance_km", "asc", 4, ["near-balcony", "near", "large", "no-distance"]),
-            ("school_distance_km", "desc", 4, ["large", "near-balcony", "near", "no-distance"]),
-            ("price_per_square_meter_pln", "asc", 2, ["large", "no-distance"]),
-        )
-        for field, direction, limit, expected in orders:
-            with self.subTest(field=field, direction=direction):
+        limited = search_catalogue(self.connection, criteria)
+        self.assertEqual([row.source_listing_id for row in limited.shortlist], ["larger-near", "near-balcony"])
+
+        orders = {
+            "asc": ["larger-near", "near-balcony", "far-balcony", "no-distance", "near", "large"],
+            "desc": ["far-balcony", "larger-near", "near-balcony", "no-distance", "near", "large"],
+        }
+        for direction, expected in orders.items():
+            with self.subTest(direction=direction):
                 result = search_catalogue(self.connection, criteria.model_copy(update={
-                    "sort": SortOrder(field=field, direction=direction),
-                    "limit": limit,
+                    "sort": (SortOrder(field="school_distance_km", direction=direction), criteria.sort[1]),
+                    "limit": 6,
                 }))
                 self.assertEqual([row.source_listing_id for row in result.shortlist], expected)
-                if field == "school_distance_km":
-                    report = render_report(ReportEvidence(result))
-                    self.assertIn("School distance (km)", report)
-                    order_label = "ascending" if direction == "asc" else "descending"
-                    self.assertIn(f"Sort order  school distance ({order_label})", report)
-                    self.assertIn("unknown", report.splitlines()[-1])
+                report = render_report(ReportEvidence(result))
+                self.assertIn("School distance (km)", report)
+                order_label = "ascending" if direction == "asc" else "descending"
+                self.assertIn(
+                    f"Sort order  preferences matched (descending), then school distance ({order_label}), then area (descending)",
+                    report,
+                )
+
+        without_preferences = search_catalogue(self.connection, criteria.model_copy(update={"preferences": ()}))
+        self.assertEqual([row.source_listing_id for row in without_preferences.shortlist], ["large", "larger-near"])
 
     def test_atomic_import_statistics_and_restart_without_files(self):
         path = self.path / "apartments_pl_2023_08.csv"

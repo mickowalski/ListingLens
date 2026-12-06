@@ -82,11 +82,11 @@ def search_catalogue(connection: Connection, criteria: SearchCriteria) -> Search
         params.append(requirement.value)
     params.append(criteria.limit)
 
-    order_by = sql.SQL('preference_score DESC, price_pln, city COLLATE "C", source_listing_id COLLATE "C"')
-    if criteria.sort is not None:
-        order_by = sql.SQL("{} {} NULLS LAST, {}").format(
-            sql.Identifier(criteria.sort.field), _SQL_SORT_DIRECTIONS[criteria.sort.direction], order_by
-        )
+    order_by = [
+        sql.SQL("{} {} NULLS LAST").format(sql.Identifier(key.field), _SQL_SORT_DIRECTIONS[key.direction])
+        for key in criteria.sort_order
+    ]
+    order_by.append(sql.SQL('city COLLATE "C", source_listing_id COLLATE "C"'))
 
     query = sql.SQL("""
         WITH eligible AS (
@@ -109,7 +109,7 @@ def search_catalogue(connection: Connection, criteria: SearchCriteria) -> Search
         ),
         preferences=sql.SQL(", ").join(map(_predicate, criteria.preferences)),
         conditions=sql.SQL(" AND ").join(conditions),
-        order_by=order_by,
+        order_by=sql.SQL(", ").join(order_by),
     )
     with connection.cursor(row_factory=dict_row) as cursor:
         cursor.execute(query, params)

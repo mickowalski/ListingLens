@@ -52,7 +52,7 @@ def _show_proposal(criteria: SearchCriteria, language: ReportLanguage) -> None:
             print(f"  - {format_criterion(criterion, language)}")
         if not criteria_group:
             print(f"  {tr('None', 'Brak')}")
-    print(f"{tr('Sort order', 'Kolejność sortowania')}  {format_sort_order(criteria.sort, language)}")
+    print(f"{tr('Sort order', 'Kolejność sortowania')}  {format_sort_order(criteria.sort_order, language)}")
     print(f"{tr('Result limit', 'Limit wyników')}  {criteria.limit}")
     print(tr(
         "Type 'confirm' to accept these criteria or describe a correction.",

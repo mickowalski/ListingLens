@@ -69,14 +69,14 @@ class AnalysisAgentTests(unittest.TestCase):
         searches = []
         area = SortOrder(field="square_meters", direction="desc")
         school = SortOrder(field="school_distance_km", direction="asc")
-        initial = BASELINE.model_copy(update={"sort": area})
+        initial = BASELINE.model_copy(update={"sort": (area, school)})
         proposal_options = iter((initial, initial.model_copy(update={"hard_requirements": (BUDGET,)})))
         parking = PARKING.model_dump(mode="json")
         responses = iter([
             ModelResponse(parts=[
                 call("compare_scenario", budget_delta_pln=50000),
                 call("compare_scenario", remove_requirements=[parking], add_preferences=[parking],
-                     sort=school.model_dump(mode="json")),
+                     sort=[key.model_dump(mode="json") for key in (school, area)]),
             ]),
             ModelResponse(parts=[call("finish_analysis")]),
             ModelResponse(parts=[call("revise_baseline", request="Usuń wymóg miejsca parkingowego na stałe.")]),
@@ -93,8 +93,8 @@ class AnalysisAgentTests(unittest.TestCase):
             return SearchResult(criteria=criteria, match_count=len(searches), shortlist=())
 
         inputs = iter([
-            "Warszawa, czerwiec 2024, do 700 tys., z parkingiem, największe najpierw", "confirm",
-            "Porównaj wyższy budżet oraz wariant z opcjonalnym parkingiem, od najbliższych szkoły",
+            "Warszawa, czerwiec 2024, do 700 tys., z parkingiem, najpierw największe, potem najbliżej szkoły", "confirm",
+            "Porównaj wyższy budżet oraz wariant z opcjonalnym parkingiem, najpierw najbliższe szkoły, potem największe",
             "Usuń wymóg parkingu na stałe", "confirm", "quit",
         ])
         search_counts = []
@@ -112,16 +112,19 @@ class AnalysisAgentTests(unittest.TestCase):
 
         self.assertEqual(search_counts, [0, 0, 1, 3, 3, 4])
         self.assertEqual(searches[0], initial)
-        self.assertEqual([criteria.sort for criteria in searches], [area, area, school, area])
+        self.assertEqual([criteria.sort for criteria in searches], [(area, school), (area, school), (school, area), (area, school)])
         self.assertIn(PARKING, searches[1].hard_requirements)
         self.assertEqual(searches[2].hard_requirements, (BUDGET,))
         self.assertEqual(searches[2].preferences, (PARKING,))
         self.assertEqual(searches[3].preferences, ())
         self.assertIn("Matches compared with confirmed search: +1", output.getvalue())
         self.assertIn("Matches compared with confirmed search: +2", output.getvalue())
-        self.assertIn("Sort order  area (descending)", output.getvalue())
-        self.assertIn("Previous sort order  area (descending)", output.getvalue())
-        self.assertIn("Sort order  school distance (ascending)", output.getvalue())
+        self.assertIn("Sort order  area (descending), then school distance (ascending)", output.getvalue())
+        self.assertIn("Previous sort order  area (descending), then school distance (ascending)", output.getvalue())
+        self.assertIn(
+            "Sort order  preferences matched (descending), then school distance (ascending), then area (descending)",
+            output.getvalue(),
+        )
 
     def test_cli_waits_for_clarified_intent_before_comparing_or_revising(self):
         request = "Zwiększ budżet o 50 tys. zł."

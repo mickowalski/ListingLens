@@ -3,11 +3,11 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from psycopg import Connection, sql
 from psycopg.rows import tuple_row
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationInfo, field_validator
 
 from listinglens.catalogue.importer import COLUMNS, NUMERIC_MAX_INTEGER_DIGITS, NUMERIC_MAX_SCALE
 
@@ -148,6 +148,20 @@ class SortOrder(BaseModel):
         return field
 
 
+def _parse_sort_orders(value: object) -> object:
+    # Accept earlier criteria with null or a single sort object.
+    if value is None:
+        return ()
+    if isinstance(value, (SortOrder, dict)):
+        return (value,)
+    if isinstance(value, list):
+        return tuple(value)
+    return value
+
+
+type SortOrders = Annotated[tuple[SortOrder, ...], BeforeValidator(_parse_sort_orders)]
+
+
 class SearchCriteria(BaseModel):
     """A proposal for one historical month. None explicitly selects all covered cities."""
 
@@ -158,7 +172,20 @@ class SearchCriteria(BaseModel):
     hard_requirements: tuple[Criterion, ...] = ()
     preferences: tuple[Criterion, ...] = ()
     limit: int = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
-    sort: SortOrder | None = Field(default=None, description="Null uses the default preference ranking.")
+    sort: SortOrders = Field(default=(), description="Sort keys in priority order. An empty list uses the default ranking.")
+
+    @property
+    def sort_order(self) -> tuple[SortOrder, ...]:
+        """Return the ranking before the final city and listing ID tie-breakers."""
+        order = self.sort
+        if self.preferences:
+            order = (
+                SortOrder(field="preference_score", direction="desc"),
+                *(key for key in order if key.field != "preference_score"),
+            )
+        if all(key.field != "price_pln" for key in order):
+            order = (*order, SortOrder(field="price_pln", direction="asc"))
+        return order
 
     @field_validator("observation_month")
     @classmethod

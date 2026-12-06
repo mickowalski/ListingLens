@@ -16,7 +16,7 @@ from listinglens.preferences import (
     Operator,
     SearchCriteria,
     SearchOptions,
-    SortOrder,
+    SortOrders,
     validate_search_criteria,
 )
 from listinglens.proposal_agent import Clarification
@@ -52,9 +52,11 @@ exact criterion from the confirmed baseline. To replace it, remove it and add th
 To make a requirement optional, remove it from hard requirements and add it as a preference.
 For a relative budget change, pass budget_delta_pln and let the tool calculate the new ceiling.
 For a one-off request to view offers in a different order, call compare_scenario with sort and retain the
-confirmed filters unless the buyer asks to change them. Use square_meters descending for largest
-apartments and school_distance_km ascending for closest to a school. Omit sort to keep the confirmed
-order or pass null to restore the default ranking.
+confirmed filters unless the buyer asks to change them. Pass the full array of sort keys in priority
+order, each with a field and direction. For "largest first, then closest to a school", use square_meters
+descending, then school_distance_km ascending. The search automatically ranks by the number of
+matched preferences descending first. Omit sort to keep the confirmed order or pass an empty array
+to restore the default ranking.
 Never use terminal output to invent listing facts or calculate totals. Finish only after the tools
 have supplied all requested evidence, or return a clarification or revision without a tool call.
 """
@@ -72,7 +74,7 @@ class Scenario(BaseModel):
     remove_preferences: tuple[Criterion, ...] = ()
     add_preferences: tuple[Criterion, ...] = ()
     budget_delta_pln: int = Field(default=0, ge=-(2**63), le=2**63 - 1)
-    sort: SortOrder | None = Field(default=None, description="Omit to keep the confirmed sort. Null restores default ranking.")
+    sort: SortOrders = Field(default=(), description="Sort keys in priority order. Omit to keep the confirmed sort or pass an empty array to reset it.")
 
     @field_validator("remove_requirements", "add_requirements", "remove_preferences", "add_preferences", mode="before")
     @classmethod
